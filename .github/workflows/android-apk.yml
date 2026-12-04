@@ -48,11 +48,10 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Set up Android NDK and CMake
-        uses: android-actions/setup-android@v3
-
       - name: Install native build tools
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
 
       - name: Build debug APK
         run: gradle --no-daemon :android:assembleDebug
