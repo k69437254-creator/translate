@@ -1,0 +1,5 @@
+PS-Link Local Translator is an independent integration project.
+Tencent Hy-MT3 model weights and llama.cpp are separate third-party components.
+Their respective licenses and terms apply. Model weights are not included in this source archive.
+Official model repository: https://github.com/Tencent-Hunyuan/Hy-MT3
+llama.cpp: https://github.com/ggml-org/llama.cpp

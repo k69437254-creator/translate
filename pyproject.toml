@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pslink-local-translator"
+version = "2.0.0"
+description = "Offline local-model translation pipeline for large PS-Link JSONL datasets"
+readme = "README_AR.md"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+authors = [{name = "Aram Aoyal"}]
+dependencies = [
+  "huggingface_hub>=0.26.0",
+]
+
+[project.scripts]
+pslink-local = "pslink_local.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
