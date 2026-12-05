@@ -27,7 +27,7 @@ internal fun splitForTranslation(text: String, maxChars: Int = 700): List<String
                 if (cut < maxChars / 2) {
                     cut = maxChars
                     val protected = protectedRanges.firstOrNull { it.first < cut && it.last >= cut }
-                    if (protected != null) cut = protected.range.last + 1
+                    if (protected != null) cut = protected.last + 1
                 }
                 val part = remaining.substring(0, cut).trim()
                 if (part.isNotEmpty()) chunks += part

@@ -440,7 +440,7 @@ private suspend fun transcribeEnglishAudio(context: Context, uri: Uri, onStatus:
             FeatureStatus.DOWNLOADABLE -> {
                 onStatus("جارٍ تنزيل نموذج التعرف الصوتي من خدمة ML Kit…")
                 var completed = false
-                recognizer.download.collect { state ->
+                recognizer.download().collect { state ->
                     when (state) {
                         is DownloadStatus.DownloadCompleted -> { completed = true; onStatus("اكتمل نموذج الصوت؛ جارٍ التفريغ…") }
                         is DownloadStatus.DownloadProgress -> onStatus("جارٍ تنزيل نموذج التعرف الصوتي…")
