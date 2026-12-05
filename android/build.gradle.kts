@@ -20,10 +20,10 @@ android {
         ndk { abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a")) }
         externalNativeBuild {
             cmake {
-                val spirvPrefix = System.getenv("CMAKE_PREFIX_PATH")
-                val spirvDir = spirvPrefix?.let { "$it/share/cmake/SPIRV-Headers" }
+                val cmakePrefix = System.getenv("CMAKE_PREFIX_PATH")
+                val spirvDir = System.getenv("SPIRV_HEADERS_DIR")
                 arguments += listOf("-DANDROID_STL=c++_shared", "-DPSLINK_ENABLE_VULKAN=ON")
-                if (spirvPrefix != null) arguments += "-DCMAKE_PREFIX_PATH=$spirvPrefix"
+                if (cmakePrefix != null) arguments += "-DCMAKE_PREFIX_PATH=$cmakePrefix"
                 if (spirvDir != null) arguments += "-DSPIRV-Headers_DIR=$spirvDir"
             }
         }

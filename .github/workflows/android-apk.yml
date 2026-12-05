@@ -72,13 +72,19 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/spirv-install"
           cmake --build "$RUNNER_TEMP/SPIRV-Headers/build" --target install --parallel 2
+          git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/Vulkan-Headers"
+          cmake -S "$RUNNER_TEMP/Vulkan-Headers" -B "$RUNNER_TEMP/Vulkan-Headers/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/vulkan-install"
+          cmake --build "$RUNNER_TEMP/Vulkan-Headers/build" --target install --parallel 2
 
       - name: Run Android JVM unit tests
         run: gradle --no-daemon :android:testDebugUnitTest
 
       - name: Build debug APK
         env:
-          CMAKE_PREFIX_PATH: ${{ runner.temp }}/spirv-install
+          CMAKE_PREFIX_PATH: ${{ runner.temp }}/spirv-install:${{ runner.temp }}/vulkan-install
+          SPIRV_HEADERS_DIR: ${{ runner.temp }}/spirv-install/share/cmake/SPIRV-Headers
         run: gradle --no-daemon :android:assembleDebug
 
       - name: Verify APK exists
