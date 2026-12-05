@@ -85,6 +85,7 @@ jobs:
         env:
           CMAKE_PREFIX_PATH: ${{ runner.temp }}/spirv-install:${{ runner.temp }}/vulkan-install
           SPIRV_HEADERS_DIR: ${{ runner.temp }}/spirv-install/share/cmake/SPIRV-Headers
+          VULKAN_INCLUDE_DIR: ${{ runner.temp }}/vulkan-install/include
         run: gradle --no-daemon :android:assembleDebug
 
       - name: Verify APK exists
