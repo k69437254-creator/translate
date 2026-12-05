@@ -781,8 +781,7 @@ internal suspend fun translateFile(
                                 dialogueContext = listOf(
                                     dialogueHistory.render(),
                                     dialogueMetadata(record).takeIf { it.isNotBlank() }?.let { "Current line metadata: $it" },
-                                ).filterNotNull().filter { it.isNotBlank() }.joinToString("
-"),
+                                ).filterNotNull().filter { it.isNotBlank() }.joinToString("\n"),
                             ) { _, _ -> }
                             record.put("target_ar", translatedText)
                         }
