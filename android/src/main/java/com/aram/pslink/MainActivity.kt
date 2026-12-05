@@ -273,7 +273,7 @@ private fun PSLinkApp() {
         while (backgroundWorkId == activeId) {
             val info = withContext(Dispatchers.IO) {
                 WorkManager.getInstance(context).getWorkInfoById(activeId).get()
-            }
+            } ?: break
             translatedRecords = info.progress.getInt(FileTranslationWorker.KEY_PROCESSED, translatedRecords)
             if (info.state.isFinished) {
                 busy = false
