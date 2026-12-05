@@ -99,7 +99,7 @@ Java_com_aram_pslink_NativeLlama_loadModelNative(JNIEnv *env, jobject, jstring j
     const uint32_t trained = llama_model_n_ctx_train(g_model);
     const uint32_t context_limit = std::max<uint32_t>(1024, std::min<uint32_t>(4096, trained == 0 ? 2048 : trained));
     context_params.n_ctx = std::clamp<uint32_t>(static_cast<uint32_t>(std::max<jint>(context_size, 1024)), 1024, context_limit);
-    context_params.n_batch = 512;
+    context_params.n_batch = 256;
     context_params.n_ubatch = 256;
     context_params.n_threads = std::clamp<int>(thread_count, 2, 8);
     context_params.n_threads_batch = context_params.n_threads;
@@ -125,13 +125,22 @@ Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j
     bool prompt_formatted = false;
     const char *chat_template = llama_model_chat_template(g_model, nullptr);
     if (chat_template != nullptr) {
-        const llama_chat_message message = {"user", prompt.c_str()};
+        const char *system_prompt =
+            "You are not a chatbot and you are not a general assistant. "
+            "You are a strict English-to-Arabic translation engine. "
+            "Translate only the text supplied by the user. "
+            "Never greet the user, answer questions, add explanations, or offer help. "
+            "Return only the Arabic translation.";
+        const llama_chat_message messages[2] = {
+            {"system", system_prompt},
+            {"user", prompt.c_str()},
+        };
         std::vector<char> formatted(std::max<size_t>(prompt.size() * 4 + 1024, 4096));
-        int32_t formatted_size = llama_chat_apply_template(chat_template, &message, 1, true,
+        int32_t formatted_size = llama_chat_apply_template(chat_template, messages, 2, true,
                                                            formatted.data(), static_cast<int32_t>(formatted.size()));
         if (formatted_size > static_cast<int32_t>(formatted.size())) {
             formatted.resize(static_cast<size_t>(formatted_size) + 1);
-            formatted_size = llama_chat_apply_template(chat_template, &message, 1, true,
+            formatted_size = llama_chat_apply_template(chat_template, messages, 2, true,
                                                        formatted.data(), static_cast<int32_t>(formatted.size()));
         }
         if (formatted_size > 0 && formatted_size <= static_cast<int32_t>(formatted.size())) {
@@ -189,7 +198,7 @@ Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j
     llama_sampler_chain_add(sampler, llama_sampler_init_top_k(20));
     llama_sampler_chain_add(sampler, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.05f, 0.0f, 0.0f));
     llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.6f, 1));
-    llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.7f));
+    llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.2f));
     llama_sampler_chain_add(sampler, llama_sampler_init_dist(42));
 
     std::string output;

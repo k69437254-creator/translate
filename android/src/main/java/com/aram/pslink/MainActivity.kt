@@ -553,7 +553,7 @@ private suspend fun translateChunks(context: Context, text: String, engine: Tran
         val cached = withContext(Dispatchers.IO) { TranslationCache.get(context).get(part, profile, preserveProfanity) }
         val translated = cached ?: when (engine) {
             TranslationEngine.FAST_ML_KIT -> FastTranslator.translate(part).trim()
-            TranslationEngine.QWEN_LOCAL -> withContext(Dispatchers.IO) { NativeLlama.translate(translationPrompt(part, profile, preserveProfanity), 256).cleanTranslation() }
+            TranslationEngine.QWEN_LOCAL -> withContext(Dispatchers.IO) { NativeLlama.translate(translationPrompt(part, profile, preserveProfanity), 96).cleanTranslation() }
         }.also { value -> withContext(Dispatchers.IO) { TranslationCache.get(context).save(part, profile, preserveProfanity, value) } }
         if (translated.isBlank()) error("أعاد المحرك نتيجة فارغة في المقطع ${index + 1}.")
         if (result.isNotEmpty()) result.append("\n\n")
@@ -611,7 +611,7 @@ private suspend fun ensureModelLoaded(context: Context, path: java.io.File?) = w
     (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
     if (memory.availMem < 1_200L * 1024 * 1024) error("الذاكرة الحرة غير كافية لتشغيل النموذج. أغلق التطبيقات الأخرى وأعد المحاولة.")
     val threads = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 8)
-    NativeLlama.load(model.absolutePath, 4096, threads)?.let { error(it) }
+    NativeLlama.load(model.absolutePath, 2048, threads)?.let { error(it) }
 }
 
 private fun File.readTextOrNull(): String? = runCatching { readText() }.getOrNull()
@@ -736,7 +736,7 @@ private fun translationPrompt(text: String, profile: String, preserveProfanity: 
         else -> "Use concise, natural conversational Modern Standard Arabic, not a regional Arabic dialect."
     }
     val profanity = if (preserveProfanity) "Preserve profanity, insults, threats, and vulgarity at equivalent force. Do not censor or soften them." else "Use milder Arabic wording for profanity while preserving meaning."
-    return "Translate the following text into Arabic. Only output the translated result without any additional explanation. $style $profanity Preserve names, placeholders, variables, tags, and control tokens exactly. [Source Text]\n$text"
+    return "TRANSLATION TASK. Do not chat. Do not answer. Do not greet. Translate ONLY the text between SOURCE_BEGIN and SOURCE_END from English to Arabic. Output ONLY the Arabic translation and nothing else. $style $profanity Preserve names, placeholders, variables, tags, and control tokens exactly. SOURCE_BEGIN\n$text\nSOURCE_END\nARABIC_TRANSLATION:"
 }
 
 private fun String.cleanTranslation(): String = trim().removePrefix("```text").removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
