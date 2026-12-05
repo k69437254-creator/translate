@@ -43,7 +43,7 @@ android {
                 val cmakePrefix = System.getenv("CMAKE_PREFIX_PATH")
                 val spirvDir = System.getenv("SPIRV_HEADERS_DIR")
                 val vulkanInclude = System.getenv("VULKAN_INCLUDE_DIR")
-                arguments += listOf("-DANDROID_STL=c++_shared", "-DPSLINK_ENABLE_VULKAN=ON")
+                arguments += listOf("-DANDROID_STL=c++_shared", "-DPSLINK_ENABLE_VULKAN=OFF")
                 if (cmakePrefix != null) arguments += "-DCMAKE_PREFIX_PATH=$cmakePrefix"
                 if (spirvDir != null) arguments += "-DSPIRV-Headers_DIR=$spirvDir"
                 if (vulkanInclude != null) arguments += "-DVulkan_INCLUDE_DIR=$vulkanInclude"

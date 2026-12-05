@@ -231,13 +231,23 @@ private fun PSLinkApp() {
 
     fun startModelDownload() {
         runTranslation {
-            downloadMessage = "جارٍ تنزيل النموذج مباشرة مع دعم الاستئناف…"
+            downloadMessage = "جارٍ تنزيل النموذج والتحقق منه…"
             downloadProgress = ""
-            val installed = installModel(context) { downloaded, total ->
-                downloadProgress = if (total > 0) "${(downloaded * 100 / total).toInt()}% · ${formatBytes(downloaded)} من ${formatBytes(total)}" else "تم تنزيل ${formatBytes(downloaded)}…"
+            try {
+                val installed = installModel(context) { downloaded, total ->
+                    downloadProgress = if (total > 0) "${(downloaded * 100 / total).toInt()}% · ${formatBytes(downloaded)} من ${formatBytes(total)}" else "تم تنزيل ${formatBytes(downloaded)}…"
+                }
+                downloadProgress = "${formatBytes(installed.length())} · ملف GGUF صالح"
+                downloadMessage = "تم التنزيل. جارٍ تشغيل المحرك تلقائيًا لأول مرة…"
+                // One action: verify, load on the safe CPU path, then expose translation.
+                ensureModelLoaded(context, modelPath, useVulkan = false)
+                modelLoaded = true
+                downloadMessage = "النموذج جاهز. يمكنك الترجمة الآن."
+                status = "اكتمل تنزيل النموذج وتشغيله بنجاح."
+            } catch (error: Throwable) {
+                downloadMessage = "تعذّر تشغيل النموذج: ${error.localizedMessage ?: "أعد المحاولة بعد إغلاق التطبيقات الأخرى."}"
+                throw error
             }
-            downloadMessage = "اكتمل تنزيل النموذج والتحقق من بصمته. اضغط تحميل النموذج للتشغيل."
-            downloadProgress = "${formatBytes(installed.length())} · ملف صالح"
         }
     }
 
@@ -584,7 +594,7 @@ private fun FilesDestination(fileUri: Uri?, busy: Boolean, status: String, model
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun SettingsDestination(profile: String, preserveProfanity: Boolean, selectedEngine: TranslationEngine, gpuAcceleration: Boolean, customGlossary: String, customInstruction: String, modelExists: Boolean, modelLoaded: Boolean, downloadMessage: String, downloadProgress: String, busy: Boolean, onProfile: (String) -> Unit, onProfanity: (Boolean) -> Unit, onGlossary: (String) -> Unit, onCustomInstruction: (String) -> Unit, onEngine: (TranslationEngine) -> Unit, onGpuAcceleration: (Boolean) -> Unit, onDownload: () -> Unit, onLoad: () -> Unit, onStatus: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }; var engineExpanded by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) { ScreenHeader("مختبرك الخاص", "اضبط الأسلوب والمفردات والمحرك كما تحب.", Icons.Default.Settings); GlassCard { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Text("حالة النموذج", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Text(if (modelLoaded) "المحرك جاهز الآن" else if (modelExists) "الأوزان موجودة، لكنها غير محملة" else "الأوزان غير موجودة", color = MaterialTheme.colorScheme.onSurfaceVariant); Button(onClick = if (modelExists) onLoad else onDownload, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (modelExists) "تحميل النموذج للتشغيل" else "تنزيل النموذج ($MODEL_SIZE)") }; if (busy && downloadProgress.isNotBlank()) { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()); Text(downloadProgress) }; Text(downloadMessage, style = MaterialTheme.typography.bodySmall) } }; GlassCard { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Text("التحكم في النبرة", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); ExposedDropdownMenuBox(expanded = engineExpanded, onExpandedChange = { engineExpanded = !engineExpanded }) { OutlinedTextField(value = selectedEngine.label, onValueChange = {}, readOnly = true, label = { Text("المحرك") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(engineExpanded) }, modifier = Modifier.menuAnchor().fillMaxWidth()); ExposedDropdownMenu(expanded = engineExpanded, onDismissRequest = { engineExpanded = false }) { TranslationEngine.values().forEach { engine -> DropdownMenuItem(text = { Text(engine.label) }, onClick = { onEngine(engine); engineExpanded = false }) } } }; ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = !expanded }) { OutlinedTextField(value = profileLabel(profile), onValueChange = {}, readOnly = true, label = { Text("الأسلوب") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) }, modifier = Modifier.menuAnchor().fillMaxWidth()); ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) { listOf("gta6_fusha", "gta6_gritty", "cinematic", "literal_review").forEach { key -> DropdownMenuItem(text = { Text(profileLabel(key)) }, onClick = { onProfile(key); expanded = false }) } } }; OutlinedTextField(value = customGlossary, onValueChange = onGlossary, label = { Text("قاموسك الخاص — English => العربية") }, supportingText = { Text("سطر واحد لكل مصطلح") }, minLines = 3, maxLines = 6, enabled = !busy, modifier = Modifier.fillMaxWidth()); OutlinedTextField(value = customInstruction, onValueChange = onCustomInstruction, label = { Text("تعليمات أسلوب إضافية لـ Qwen") }, minLines = 2, maxLines = 4, enabled = !busy, modifier = Modifier.fillMaxWidth()); SettingSwitch("تسريع Vulkan التجريبي", "معطّل افتراضيًا لثبات أفضل.", gpuAcceleration, onGpuAcceleration, !busy && !modelLoaded && Build.SUPPORTED_ABIS.contains("arm64-v8a")); SettingSwitch("الحفاظ على الشتائم", "يحافظ على القوة والمعنى بدل التنقية.", preserveProfanity, onProfanity, true); OutlinedButton(onClick = { onStatus("المعالجة محلية بالكامل بعد تنزيل النموذج؛ لا يتم رفع النصوص إلى خادم ترجمة.") }, modifier = Modifier.fillMaxWidth()) { Text("الخصوصية أولًا") } } } }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) { ScreenHeader("مختبرك الخاص", "اضبط الأسلوب والمفردات والمحرك كما تحب.", Icons.Default.Settings); GlassCard { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Text("حالة النموذج", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Text(if (modelLoaded) "المحرك جاهز الآن" else if (modelExists) "الأوزان موجودة، لكنها غير محملة" else "الأوزان غير موجودة", color = MaterialTheme.colorScheme.onSurfaceVariant); Button(onClick = if (modelLoaded) ({}) else if (modelExists) onLoad else onDownload, enabled = !busy && !modelLoaded, modifier = Modifier.fillMaxWidth()) { Text(when { modelLoaded -> "النموذج جاهز للترجمة"; modelExists -> "التحقق وتشغيل النموذج"; else -> "تنزيل وتشغيل النموذج ($MODEL_SIZE)" }) }; if (busy && downloadProgress.isNotBlank()) { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()); Text(downloadProgress) }; Text(if (modelLoaded) "تم تحميل المحرك في الذاكرة — لا تضغط مرة أخرى." else downloadMessage, style = MaterialTheme.typography.bodySmall) } }; GlassCard { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { Text("التحكم في النبرة", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); ExposedDropdownMenuBox(expanded = engineExpanded, onExpandedChange = { engineExpanded = !engineExpanded }) { OutlinedTextField(value = selectedEngine.label, onValueChange = {}, readOnly = true, label = { Text("المحرك") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(engineExpanded) }, modifier = Modifier.menuAnchor().fillMaxWidth()); ExposedDropdownMenu(expanded = engineExpanded, onDismissRequest = { engineExpanded = false }) { TranslationEngine.values().forEach { engine -> DropdownMenuItem(text = { Text(engine.label) }, onClick = { onEngine(engine); engineExpanded = false }) } } }; ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = !expanded }) { OutlinedTextField(value = profileLabel(profile), onValueChange = {}, readOnly = true, label = { Text("الأسلوب") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) }, modifier = Modifier.menuAnchor().fillMaxWidth()); ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) { listOf("gta6_fusha", "gta6_gritty", "cinematic", "literal_review").forEach { key -> DropdownMenuItem(text = { Text(profileLabel(key)) }, onClick = { onProfile(key); expanded = false }) } } }; OutlinedTextField(value = customGlossary, onValueChange = onGlossary, label = { Text("قاموسك الخاص — English => العربية") }, supportingText = { Text("سطر واحد لكل مصطلح") }, minLines = 3, maxLines = 6, enabled = !busy, modifier = Modifier.fillMaxWidth()); OutlinedTextField(value = customInstruction, onValueChange = onCustomInstruction, label = { Text("تعليمات أسلوب إضافية لـ Qwen") }, minLines = 2, maxLines = 4, enabled = !busy, modifier = Modifier.fillMaxWidth()); SettingSwitch("تسريع Vulkan التجريبي", "معطّل افتراضيًا لثبات أفضل.", gpuAcceleration, onGpuAcceleration, !busy && !modelLoaded && Build.SUPPORTED_ABIS.contains("arm64-v8a")); SettingSwitch("الحفاظ على الشتائم", "يحافظ على القوة والمعنى بدل التنقية.", preserveProfanity, onProfanity, true); OutlinedButton(onClick = { onStatus("المعالجة محلية بالكامل بعد تنزيل النموذج؛ لا يتم رفع النصوص إلى خادم ترجمة.") }, modifier = Modifier.fillMaxWidth()) { Text("الخصوصية أولًا") } } } }
 }
 
 @Composable private fun SettingSwitch(title: String, body: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, enabled: Boolean) { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(title, fontWeight = FontWeight.Medium); Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }; Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled) } }
@@ -886,16 +896,17 @@ internal suspend fun ensureModelLoaded(
     (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
     val arm64 = Build.SUPPORTED_ABIS.contains("arm64-v8a")
     val freeMb = memory.availMem / (1024L * 1024L)
-    if (memory.lowMemory || freeMb < 1_400L) {
-        error("الذاكرة المتاحة حاليًا ${freeMb}MB فقط؛ يلزم هامش لا يقل عن 1400MB لتحميل النموذج بأمان. أغلق التطبيقات الأخرى ثم أعد المحاولة؛ لم يبدأ الاستدلال.")
+    if (memory.lowMemory || freeMb < 1_800L) {
+        error("الذاكرة المتاحة حاليًا ${freeMb}MB فقط؛ يلزم هامش لا يقل عن 1800MB لتحميل النموذج بأمان. أغلق التطبيقات الأخرى ثم أعد المحاولة؛ لم يبدأ الاستدلال.")
     }
     // Vulkan is enabled only on arm64 with a larger free-memory headroom; otherwise CPU is selected.
-    val requestedGpuLayers = if (useVulkan && arm64 && freeMb >= 2_600L) 8 else 0
+    // Keep the first load on CPU. Vulkan is intentionally not used during model startup because
+    // vendor drivers can terminate the process before Kotlin receives an error.
+    val requestedGpuLayers = 0
 
-    // Refuse risky low-headroom loads rather than letting Android kill the app under native pressure.
-    // The smaller context is selected before touching llama.cpp; it is not a post-crash fallback.
-    val contextSize = if (freeMb < 2_000L) 1536 else 2048
-    val threads = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 6)
+    // Small context and bounded threads keep the first native allocation predictable on phones.
+    val contextSize = if (freeMb < 3_000L) 1024 else 1536
+    val threads = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 4)
     val firstError = try {
         NativeLlama.load(model.absolutePath, contextSize, threads, requestedGpuLayers)
     } catch (oom: OutOfMemoryError) {
