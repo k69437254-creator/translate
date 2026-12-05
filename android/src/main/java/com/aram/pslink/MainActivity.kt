@@ -105,6 +105,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 
 private const val MODEL_REPO = "tencent/Hy-MT3-1.8B-GGUF"
@@ -623,7 +624,7 @@ private suspend fun installModel(context: Context, onProgress: (Long, Long) -> U
         val total = if (code == HttpURLConnection.HTTP_PARTIAL) offset + connection.contentLengthLong else connection.contentLengthLong
         if (total > 0 && total != MODEL_SIZE_BYTES) error("حجم الملف من الخادم غير متوقع: $total بايت.")
         connection.inputStream.use { input ->
-            partialFile.outputStream(append = code == HttpURLConnection.HTTP_PARTIAL && offset > 0).use { output ->
+            FileOutputStream(partialFile, code == HttpURLConnection.HTTP_PARTIAL && offset > 0).use { output ->
                 val buffer = ByteArray(1024 * 1024)
                 var downloaded = offset
                 while (true) {
