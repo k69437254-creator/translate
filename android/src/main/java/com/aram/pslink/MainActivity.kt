@@ -2,7 +2,6 @@ package com.aram.pslink
 
 import android.app.Activity
 import android.app.ActivityManager
-import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -77,6 +76,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.genai.common.DownloadStatus
@@ -101,7 +101,10 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.nio.charset.StandardCharsets
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.MessageDigest
+import java.io.File
 import java.util.Locale
 
 private const val MODEL_REPO = "tencent/Hy-MT3-1.8B-GGUF"
@@ -109,6 +112,7 @@ private const val MODEL_FILE = "Hy-MT3-1.8B-Q4_K_M.gguf"
 private const val MODEL_SIZE = "نحو 1.35 GB"
 private const val MODEL_SIZE_BYTES = 1_348_432_160L
 private const val MODEL_SHA256 = "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942"
+private const val MODEL_URL = "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf"
 
 private enum class Destination(val title: String, val icon: ImageVector) {
     TEXT("النص", Icons.Default.Translate),
@@ -118,18 +122,12 @@ private enum class Destination(val title: String, val icon: ImageVector) {
     SETTINGS("الإعدادات", Icons.Default.Settings)
 }
 
-private data class DownloadState(val status: Int, val downloaded: Long, val total: Long)
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { PSLinkApp() }
     }
 
-    override fun onDestroy() {
-        if (NativeLlama.isLoaded) runCatching { NativeLlama.unload() }
-        super.onDestroy()
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -147,9 +145,8 @@ private fun PSLinkApp() {
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
-    var downloadId by remember { mutableLongStateOf(prefs.getLong("download_id", -1L)) }
-    var downloadState by remember { mutableStateOf<DownloadState?>(null) }
     var downloadMessage by remember { mutableStateOf("النموذج غير مثبت") }
+    var downloadProgress by remember { mutableStateOf("") }
     var textInput by remember { mutableStateOf("") }
     var textOutput by remember { mutableStateOf("") }
     var textProgress by remember { mutableIntStateOf(0) }
@@ -170,6 +167,7 @@ private fun PSLinkApp() {
         if (busy) return
         job = scope.launch {
             busy = true
+            startTranslationService(context)
             try {
                 action()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -177,6 +175,7 @@ private fun PSLinkApp() {
             } catch (e: Exception) {
                 status = e.localizedMessage ?: "حدث خطأ أثناء الترجمة."
             } finally {
+                context.stopService(Intent(context, TranslationService::class.java))
                 busy = false
                 job = null
             }
@@ -184,19 +183,14 @@ private fun PSLinkApp() {
     }
 
     fun startModelDownload() {
-        try {
-            val request = DownloadManager.Request(Uri.parse("https://huggingface.co/$MODEL_REPO/resolve/main/$MODEL_FILE"))
-                .setTitle("PS-Link · Hy-MT3 1.8B")
-                .setDescription("تنزيل نموذج الترجمة الرسمي ($MODEL_SIZE)")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setAllowedOverMetered(true)
-                .setAllowedOverRoaming(false)
-                .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, MODEL_FILE)
-            downloadId = (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-            prefs.edit().putLong("download_id", downloadId).apply()
-            downloadMessage = "بدأ تنزيل النموذج. يمكنك متابعة التقدم من الإعدادات."
-        } catch (e: Exception) {
-            status = "تعذّر بدء التنزيل: ${e.localizedMessage ?: "خطأ غير معروف"}"
+        runTranslation {
+            downloadMessage = "جارٍ تنزيل النموذج مباشرة مع دعم الاستئناف…"
+            downloadProgress = ""
+            val installed = installModel(context) { downloaded, total ->
+                downloadProgress = if (total > 0) "${(downloaded * 100 / total).toInt()}% · ${formatBytes(downloaded)} من ${formatBytes(total)}" else "تم تنزيل ${formatBytes(downloaded)}…"
+            }
+            downloadMessage = "اكتمل تنزيل النموذج والتحقق من بصمته. اضغط تحميل النموذج للتشغيل."
+            downloadProgress = "${formatBytes(installed.length())} · ملف صالح"
         }
     }
 
@@ -222,28 +216,6 @@ private fun PSLinkApp() {
                 }
                 status = "اكتملت ترجمة الملف وحُفظت نسخة جديدة."
             }
-        }
-    }
-
-    LaunchedEffect(downloadId) {
-        if (downloadId < 0L) return@LaunchedEffect
-        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        while (true) {
-            val state = manager.query(DownloadManager.Query().setFilterById(downloadId)).use { cursor ->
-                if (!cursor.moveToFirst()) null else DownloadState(
-                    cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
-                    cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
-                    cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-                )
-            }
-            downloadState = state
-            when (state?.status) {
-                DownloadManager.STATUS_SUCCESSFUL -> { downloadMessage = "اكتمل التنزيل. اضغط تحميل النموذج للبدء."; break }
-                DownloadManager.STATUS_FAILED -> { downloadMessage = "فشل التنزيل. احذف التنزيل من مدير Android وأعد المحاولة."; break }
-                DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PENDING -> downloadMessage = "جارٍ تنزيل نموذج الترجمة…"
-                else -> { downloadMessage = if (modelExists) "الأوزان موجودة على الجهاز." else "النموذج غير مثبت"; break }
-            }
-            delay(900)
         }
     }
 
@@ -380,8 +352,8 @@ private fun PSLinkApp() {
                         preserveProfanity = preserveProfanity,
                         modelExists = modelExists,
                         modelLoaded = modelLoaded,
-                        downloadState = downloadState,
                         downloadMessage = downloadMessage,
+                        downloadProgress = downloadProgress,
                         busy = busy,
                         onProfile = { profile = it; prefs.edit().putString("profile", it).apply() },
                         onProfanity = { preserveProfanity = it; prefs.edit().putBoolean("preserve_profanity", it).apply() },
@@ -476,7 +448,7 @@ private fun MediaDestination(title: String, subtitle: String, icon: ImageVector,
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsDestination(profile: String, preserveProfanity: Boolean, modelExists: Boolean, modelLoaded: Boolean, downloadState: DownloadState?, downloadMessage: String, busy: Boolean, onProfile: (String) -> Unit, onProfanity: (Boolean) -> Unit, onDownload: () -> Unit, onLoad: () -> Unit, onStatus: (String) -> Unit) {
+private fun SettingsDestination(profile: String, preserveProfanity: Boolean, modelExists: Boolean, modelLoaded: Boolean, downloadMessage: String, downloadProgress: String, busy: Boolean, onProfile: (String) -> Unit, onProfanity: (Boolean) -> Unit, onDownload: () -> Unit, onLoad: () -> Unit, onStatus: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         HeaderBlock("الإعدادات والنموذج", "نزّل النموذج مرة واحدة ثم استخدم الترجمة دون API أو خدمة ترجمة خارجية.", Icons.Default.Settings)
@@ -484,11 +456,10 @@ private fun SettingsDestination(profile: String, preserveProfanity: Boolean, mod
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Hy-MT3 1.8B · Q4_K_M", fontWeight = FontWeight.Bold)
                 Text(if (modelLoaded) "المحرك جاهز الآن" else if (modelExists) "الأوزان موجودة، لكنها غير محملة" else "الأوزان غير موجودة", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Button(onClick = if (modelExists) onLoad else onDownload, enabled = !busy && downloadState?.status != DownloadManager.STATUS_RUNNING && downloadState?.status != DownloadManager.STATUS_PENDING, modifier = Modifier.fillMaxWidth()) { Text(if (modelExists) "تحميل النموذج للتشغيل" else "تنزيل النموذج ($MODEL_SIZE)") }
-                if (downloadState?.status == DownloadManager.STATUS_RUNNING || downloadState?.status == DownloadManager.STATUS_PENDING) {
-                    val fraction = if (downloadState.total > 0) downloadState.downloaded.toFloat() / downloadState.total else 0f
-                    LinearProgressIndicator(progress = { fraction.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                    Text("${(fraction * 100).toInt()}% · ${formatBytes(downloadState.downloaded)} من ${formatBytes(downloadState.total)}")
+                Button(onClick = if (modelExists) onLoad else onDownload, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (modelExists) "تحميل النموذج للتشغيل" else "تنزيل النموذج ($MODEL_SIZE)") }
+                if (busy && downloadProgress.isNotBlank()) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(downloadProgress)
                 }
                 Text(downloadMessage, style = MaterialTheme.typography.bodySmall)
             }
@@ -594,18 +565,92 @@ private suspend fun ensureModelLoaded(context: Context, path: java.io.File?) = w
     if (NativeLlama.isLoaded) return@withContext
     val model = path ?: error("تعذّر تحديد مساحة حفظ النموذج على الجهاز.")
     if (!model.isFile || model.length() != MODEL_SIZE_BYTES) error("ملف النموذج غير مكتمل أو حجمه غير صحيح. أعد تنزيله من الإعدادات.")
-    val digest = MessageDigest.getInstance("SHA-256")
-    model.inputStream().buffered().use { stream ->
-        val buffer = ByteArray(1024 * 1024)
-        while (true) { val count = stream.read(buffer); if (count < 0) break; digest.update(buffer, 0, count) }
+    val marker = File(model.parentFile, "$MODEL_FILE.verified")
+    if (marker.readTextOrNull() != "$MODEL_SIZE_BYTES:$MODEL_SHA256") {
+        verifyModelFile(model)
+        marker.writeText("$MODEL_SIZE_BYTES:$MODEL_SHA256")
     }
-    val actualHash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    if (!actualHash.equals(MODEL_SHA256, ignoreCase = true)) error("بصمة النموذج غير مطابقة. احذف الملف وأعد تنزيله.")
     val memory = ActivityManager.MemoryInfo()
     (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
     if (memory.availMem < 1_200L * 1024 * 1024) error("الذاكرة الحرة غير كافية لتشغيل النموذج. أغلق التطبيقات الأخرى وأعد المحاولة.")
-    val threads = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 4)
-    NativeLlama.load(model.absolutePath, 2048, threads)?.let { error(it) }
+    val threads = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 8)
+    NativeLlama.load(model.absolutePath, 4096, threads)?.let { error(it) }
+}
+
+private fun File.readTextOrNull(): String? = runCatching { readText() }.getOrNull()
+
+private fun verifyModelFile(model: File) {
+    if (!model.isFile || model.length() != MODEL_SIZE_BYTES) error("ملف النموذج غير مكتمل: الحجم المتوقع $MODEL_SIZE_BYTES بايت.")
+    val digest = MessageDigest.getInstance("SHA-256")
+    model.inputStream().buffered().use { stream ->
+        val buffer = ByteArray(1024 * 1024)
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    val actualHash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    if (!actualHash.equals(MODEL_SHA256, ignoreCase = true)) error("بصمة النموذج غير مطابقة. احذف الملف وأعد تنزيله.")
+}
+
+private suspend fun installModel(context: Context, onProgress: (Long, Long) -> Unit): File = withContext(Dispatchers.IO) {
+    val directory = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: error("تعذّر الوصول إلى مساحة تخزين التطبيق.")
+    directory.mkdirs()
+    val finalFile = File(directory, MODEL_FILE)
+    val partialFile = File(directory, "$MODEL_FILE.part")
+    val marker = File(directory, "$MODEL_FILE.verified")
+    if (finalFile.isFile && finalFile.length() == MODEL_SIZE_BYTES && marker.readTextOrNull() == "$MODEL_SIZE_BYTES:$MODEL_SHA256") return@withContext finalFile
+    if (finalFile.exists() && finalFile.length() != MODEL_SIZE_BYTES) finalFile.delete()
+    if (partialFile.length() > MODEL_SIZE_BYTES) partialFile.delete()
+
+    var offset = partialFile.length().coerceAtLeast(0L)
+    var connection: HttpURLConnection? = null
+    try {
+        connection = (URL(MODEL_URL).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 30_000
+            readTimeout = 60_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "PS-Link/1.0")
+            if (offset > 0) setRequestProperty("Range", "bytes=$offset-")
+        }
+        val code = connection.responseCode
+        if (code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) error("خادم النموذج أعاد HTTP $code.")
+        if (code == HttpURLConnection.HTTP_OK && offset > 0) {
+            partialFile.delete()
+            offset = 0L
+        }
+        val total = if (code == HttpURLConnection.HTTP_PARTIAL) offset + connection.contentLengthLong else connection.contentLengthLong
+        if (total > 0 && total != MODEL_SIZE_BYTES) error("حجم الملف من الخادم غير متوقع: $total بايت.")
+        connection.inputStream.use { input ->
+            partialFile.outputStream(append = code == HttpURLConnection.HTTP_PARTIAL && offset > 0).use { output ->
+                val buffer = ByteArray(1024 * 1024)
+                var downloaded = offset
+                while (true) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    downloaded += count
+                    onProgress(downloaded, total)
+                }
+                output.flush()
+            }
+        }
+    } finally {
+        connection?.disconnect()
+    }
+    if (!partialFile.isFile || partialFile.length() != MODEL_SIZE_BYTES) error("اكتمل الاتصال قبل اكتمال ملف النموذج. أعد المحاولة لاستئناف التنزيل.")
+    verifyModelFile(partialFile)
+    if (finalFile.exists()) finalFile.delete()
+    if (!partialFile.renameTo(finalFile)) error("تعذّر تثبيت ملف النموذج في مساره النهائي.")
+    marker.writeText("$MODEL_SIZE_BYTES:$MODEL_SHA256")
+    finalFile
+}
+
+private fun startTranslationService(context: Context) {
+    val intent = Intent(context, TranslationService::class.java)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ContextCompat.startForegroundService(context, intent) else context.startService(intent)
 }
 
 private suspend fun transcribeEnglishAudio(context: Context, uri: Uri, onStatus: (String) -> Unit): String {

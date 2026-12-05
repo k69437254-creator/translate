@@ -95,9 +95,9 @@ Java_com_aram_pslink_NativeLlama_loadModelNative(JNIEnv *env, jobject, jstring j
     const uint32_t trained = llama_model_n_ctx_train(g_model);
     const uint32_t context_limit = std::max<uint32_t>(1024, std::min<uint32_t>(4096, trained == 0 ? 2048 : trained));
     context_params.n_ctx = std::clamp<uint32_t>(static_cast<uint32_t>(std::max<jint>(context_size, 1024)), 1024, context_limit);
-    context_params.n_batch = 128;
-    context_params.n_ubatch = 128;
-    context_params.n_threads = std::clamp<int>(thread_count, 2, 4);
+    context_params.n_batch = 256;
+    context_params.n_ubatch = 256;
+    context_params.n_threads = std::clamp<int>(thread_count, 2, 8);
     context_params.n_threads_batch = context_params.n_threads;
     g_context = llama_init_from_model(g_model, context_params);
     if (!g_context) {
