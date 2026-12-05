@@ -81,7 +81,6 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import androidx.work.getWorkInfoByIdFlow
 import androidx.work.workDataOf
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.genai.common.DownloadStatus
@@ -99,7 +98,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -272,25 +270,27 @@ private fun PSLinkApp() {
 
     LaunchedEffect(backgroundWorkId) {
         val activeId = backgroundWorkId ?: return@LaunchedEffect
-        WorkManager.getInstance(context).getWorkInfoByIdFlow(activeId).collect { info ->
-            if (info != null) {
-                translatedRecords = info.progress.getInt(FileTranslationWorker.KEY_PROCESSED, translatedRecords)
-                if (info.state.isFinished) {
-                    busy = false
-                    status = if (info.state == androidx.work.WorkInfo.State.SUCCEEDED) {
-                        "اكتملت ترجمة الملف وحُفظت نسخة جديدة."
-                    } else {
-                        info.outputData.getString(FileTranslationWorker.KEY_ERROR)
-                            ?: if (info.state == androidx.work.WorkInfo.State.CANCELLED) "أُلغيت مهمة الملف." else "فشلت مهمة ترجمة الملف."
-                    }
-                    backgroundWorkId = null
-                    prefs.edit().remove("background_work_id").apply()
-                } else {
-                    busy = true
-                    status = info.progress.getString(FileTranslationWorker.KEY_STATUS)
-                        ?: "المهمة تعمل في الخلفية — السجلات المكتملة: $translatedRecords"
-                }
+        while (backgroundWorkId == activeId) {
+            val info = withContext(Dispatchers.IO) {
+                WorkManager.getInstance(context).getWorkInfoById(activeId).get()
             }
+            translatedRecords = info.progress.getInt(FileTranslationWorker.KEY_PROCESSED, translatedRecords)
+            if (info.state.isFinished) {
+                busy = false
+                status = if (info.state == androidx.work.WorkInfo.State.SUCCEEDED) {
+                    "اكتملت ترجمة الملف وحُفظت نسخة جديدة."
+                } else {
+                    info.outputData.getString(FileTranslationWorker.KEY_ERROR)
+                        ?: if (info.state == androidx.work.WorkInfo.State.CANCELLED) "أُلغيت مهمة الملف." else "فشلت مهمة ترجمة الملف."
+                }
+                backgroundWorkId = null
+                prefs.edit().remove("background_work_id").apply()
+                break
+            }
+            busy = true
+            status = info.progress.getString(FileTranslationWorker.KEY_STATUS)
+                ?: "المهمة تعمل في الخلفية — السجلات المكتملة: $translatedRecords"
+            delay(500)
         }
     }
 
@@ -704,8 +704,11 @@ private suspend fun translateQwenPart(
         // failed attempt is cached; only the complete combined result reaches the cache.
         val smallerParts = splitForTranslation(text, (text.length / 2).coerceAtLeast(120))
         if (smallerParts.size < 2 || smallerParts.any { it.length >= text.length }) throw error
-        smallerParts.joinToString("\n\n") { part ->
-            translateQwenPart(part, profile, preserveProfanity, glossary, customInstruction)
+        buildString {
+            smallerParts.forEachIndexed { index, part ->
+                if (index > 0) append("\n\n")
+                append(translateQwenPart(part, profile, preserveProfanity, glossary, customInstruction))
+            }
         }
     }
 }
@@ -719,7 +722,7 @@ internal suspend fun translateFile(
     preserveProfanity: Boolean,
     customGlossary: String,
     customInstruction: String,
-    onProgress: (Int) -> Unit,
+    onProgress: suspend (Int) -> Unit,
 ) = withContext(Dispatchers.IO) {
     val sourceName = DocumentFile.fromSingleUri(context, inputUri)?.name.orEmpty().lowercase(Locale.ROOT)
     val logicalName = sourceName.removeSuffix(".partial").removeSuffix(".gz")

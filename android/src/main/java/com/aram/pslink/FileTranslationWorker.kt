@@ -11,6 +11,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.job
 import java.io.File
 
 /** Runs long file translations under WorkManager so they can survive activity destruction. */
@@ -20,6 +21,9 @@ internal class FileTranslationWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        kotlinx.coroutines.currentCoroutineContext().job.invokeOnCompletion { cause ->
+            if (cause != null) runCatching { NativeLlama.cancel() }
+        }
         val sourceValue = inputData.getString(KEY_SOURCE) ?: return failure("لم يصل مسار ملف المصدر إلى عامل الترجمة.")
         val outputValue = inputData.getString(KEY_OUTPUT) ?: return failure("لم يصل مسار ملف الإخراج إلى عامل الترجمة.")
         val engine = runCatching {
@@ -80,12 +84,6 @@ internal class FileTranslationWorker(
     }
 
     override suspend fun getForegroundInfo(): ForegroundInfo = createForegroundInfo()
-
-    override fun onStopped() {
-        // JNI checks this atomic cancellation request between generated tokens.
-        runCatching { NativeLlama.cancel() }
-        super.onStopped()
-    }
 
     private fun failure(message: String) = Result.failure(workDataOf(KEY_ERROR to message))
 
