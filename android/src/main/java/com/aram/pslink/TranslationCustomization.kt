@@ -23,11 +23,11 @@ internal fun protectedTokenRanges(text: String): List<IntRange> {
     while (i < text.length) {
         val start = i
         val end = when {
-            text[i] == '$' && i + 1 < text.length && text[i + 1] == '{' -> text.indexOf('}', i + 2)
-            text[i] == '{' -> text.indexOf('}', i + 1)
-            text[i] == '[' -> text.indexOf(']', i + 1)
-            text[i] == '<' -> text.indexOf('>', i + 1)
-            text[i] == '%' && i + 1 < text.length && (text[i + 1].isLetterOrDigit() || text[i + 1] == '_') -> {
+            placeholderBoundary(text, i) && text[i] == '$' && i + 1 < text.length && text[i + 1] == '{' -> text.indexOf('}', i + 2)
+            placeholderBoundary(text, i) && text[i] == '{' -> text.indexOf('}', i + 1)
+            placeholderBoundary(text, i) && text[i] == '[' -> text.indexOf(']', i + 1)
+            placeholderBoundary(text, i) && text[i] == '<' -> text.indexOf('>', i + 1)
+            placeholderBoundary(text, i) && text[i] == '%' && i + 1 < text.length && (text[i + 1].isLetterOrDigit() || text[i + 1] == '_') -> {
                 var j = i + 1
                 while (j < text.length && (text[j].isLetterOrDigit() || text[j] == '_')) j++
                 j - 1
@@ -43,6 +43,9 @@ internal fun protectedTokenRanges(text: String): List<IntRange> {
 }
 
 private fun isWordBoundaryChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
+
+private fun placeholderBoundary(text: String, index: Int): Boolean =
+    index == 0 || (!isWordBoundaryChar(text[index - 1]) && text[index - 1] != '+')
 
 internal fun replaceWholePhraseIgnoreCase(text: String, source: String, nextMarker: () -> Int): ProtectedTokenReplacement? {
     if (source.isBlank()) return null
