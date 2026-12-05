@@ -35,7 +35,13 @@ internal object NativeLlama {
     fun translate(prompt: String, maxTokens: Int): String = synchronized(this) {
         if (!isLoaded) throw IllegalStateException("حمّل نموذج الترجمة أولًا.")
         val generation = cancellationGeneration.get()
-        val value = translateNative(prompt, maxTokens, generation)
+        val value = try {
+            translateNative(prompt, maxTokens, generation)
+        } catch (oom: OutOfMemoryError) {
+            throw IllegalStateException("نفدت الذاكرة أثناء الترجمة. قصّر النص وأغلق التطبيقات الأخرى.", oom)
+        } catch (error: Exception) {
+            throw IllegalStateException(error.localizedMessage ?: "تعذّر تشغيل محرك الترجمة.", error)
+        }
         if (cancellationGeneration.get() != generation) throw CancellationException("أُلغيت عملية الترجمة.")
         if (value.startsWith("[[PSLINK_ERROR]]")) throw IllegalStateException(value.removePrefix("[[PSLINK_ERROR]]"))
         value

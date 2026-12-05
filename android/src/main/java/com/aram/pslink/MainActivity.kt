@@ -218,8 +218,12 @@ private fun PSLinkApp() {
                 action()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 status = "أُوقفت العملية بأمان. لم يتغير ملف المصدر."
+            } catch (e: OutOfMemoryError) {
+                status = "نفدت ذاكرة الجهاز. أغلق التطبيقات الأخرى ثم أعد المحاولة بنص أقصر."
             } catch (e: Exception) {
                 status = e.localizedMessage ?: "حدث خطأ أثناء الترجمة."
+            } catch (e: LinkageError) {
+                status = "تعذّر تشغيل مكتبة الترجمة الأصلية. أعد تشغيل التطبيق وأعد تحميل النموذج."
             } finally {
                 modelLoaded = NativeLlama.isLoaded
                 context.stopService(Intent(context, TranslationService::class.java))
@@ -911,6 +915,8 @@ internal suspend fun ensureModelLoaded(
         NativeLlama.load(model.absolutePath, contextSize, threads, requestedGpuLayers)
     } catch (oom: OutOfMemoryError) {
         "نفدت الذاكرة أثناء تحميل النموذج. أعد المحاولة بعد إغلاق التطبيقات الأخرى."
+    } catch (error: LinkageError) {
+        "تعذّر تشغيل مكتبة النموذج الأصلية. أعد تشغيل التطبيق أو ثبّت نسخة ABI المطابقة لجهازك."
     }
 
     if (firstError != null && requestedGpuLayers > 0) {
