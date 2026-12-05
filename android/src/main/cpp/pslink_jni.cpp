@@ -150,19 +150,30 @@ Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j
     if (prompt_tokens.size() + 8 >= n_ctx) return to_error(env, "النص أطول من سياق النموذج؛ قسّمه إلى أسطر أقصر.");
     llama_memory_clear(llama_get_memory(g_context), true);
 
-    llama_batch batch = llama_batch_init(static_cast<int32_t>(prompt_tokens.size() + 1), 0, 1);
+    const uint32_t n_batch = llama_n_batch(g_context);
+    if (n_batch == 0) return to_error(env, "حجم دفعة المحرك صفر؛ أعد تحميل النموذج.");
+    llama_batch batch = llama_batch_init(static_cast<int32_t>(std::min<uint32_t>(n_batch, static_cast<uint32_t>(token_count))) + 1, 0, 1);
     if (batch.token == nullptr) return to_error(env, "تعذّر تخصيص ذاكرة معالجة الإدخال.");
-    for (int32_t i = 0; i < token_count; ++i) {
-        batch.token[i] = prompt_tokens[static_cast<size_t>(i)];
-        batch.pos[i] = i;
-        batch.n_seq_id[i] = 1;
-        batch.seq_id[i][0] = 0;
-        batch.logits[i] = (i == token_count - 1);
-    }
-    batch.n_tokens = token_count;
-    if (llama_decode(g_context, batch) != 0) {
-        llama_batch_free(batch);
-        return to_error(env, "فشل النموذج في معالجة النص. خفّض طول السطر أو أعد تحميل النموذج.");
+
+    // Prefill in bounded slices: the chat/system prompt can itself exceed n_batch.
+    for (int32_t offset = 0; offset < token_count;) {
+        const int32_t count = std::min<int32_t>(static_cast<int32_t>(n_batch), token_count - offset);
+        for (int32_t i = 0; i < count; ++i) {
+            const int32_t index = offset + i;
+            batch.token[i] = prompt_tokens[static_cast<size_t>(index)];
+            batch.pos[i] = index;
+            batch.n_seq_id[i] = 1;
+            batch.seq_id[i][0] = 0;
+            batch.logits[i] = (index == token_count - 1);
+        }
+        batch.n_tokens = count;
+        const int decode_rc = llama_decode(g_context, batch);
+        if (decode_rc != 0) {
+            LOGE("prompt decode failed: rc=%d tokens=%d offset=%d batch=%d ctx=%u", decode_rc, token_count, offset, count, n_ctx);
+            llama_batch_free(batch);
+            return to_error(env, "فشل المحرك أثناء تجهيز النص (decode=" + std::to_string(decode_rc) + "، tokens=" + std::to_string(token_count) + "). تحقق من الذاكرة أو قصّر النص.");
+        }
+        offset += count;
     }
 
     llama_sampler_chain_params sampler_params = llama_sampler_chain_default_params();
@@ -199,7 +210,13 @@ Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j
         batch.n_seq_id[0] = 1;
         batch.seq_id[0][0] = 0;
         batch.logits[0] = 1;
-        if (llama_decode(g_context, batch) != 0) break;
+        const int decode_rc = llama_decode(g_context, batch);
+        if (decode_rc != 0) {
+            LOGE("generation decode failed: rc=%d position=%d ctx=%u", decode_rc, position - 1, n_ctx);
+            llama_sampler_free(sampler);
+            llama_batch_free(batch);
+            return to_error(env, "فشل المحرك أثناء توليد الترجمة (decode=" + std::to_string(decode_rc) + "). أعد المحاولة أو قصّر النص.");
+        }
     }
     llama_sampler_free(sampler);
     llama_batch_free(batch);

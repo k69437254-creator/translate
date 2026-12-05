@@ -20,6 +20,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -42,6 +47,21 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.io.IOException
+import java.util.Locale
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.google.mlkit.genai.common.FeatureStatus
+import com.google.mlkit.genai.common.DownloadStatus
+import com.google.mlkit.genai.common.audio.AudioSource
+import com.google.mlkit.genai.speechrecognition.SpeechRecognition
+import com.google.mlkit.genai.speechrecognition.SpeechRecognizerOptions
+import com.google.mlkit.genai.speechrecognition.SpeechRecognizerRequest
+import com.google.mlkit.genai.speechrecognition.SpeechRecognizerResponse
+import com.google.mlkit.genai.speechrecognition.speechRecognizerOptions
+import com.google.mlkit.genai.speechrecognition.speechRecognizerRequest
 
 private const val MODEL_REPO = "tencent/Hy-MT3-1.8B-GGUF"
 private const val MODEL_FILE = "Hy-MT3-1.8B-Q4_K_M.gguf"
@@ -77,6 +97,14 @@ private fun PSLinkScreen() {
     var status by remember { mutableStateOf("") }
     var input by remember { mutableStateOf("") }
     var output by remember { mutableStateOf("") }
+    var longSource by remember { mutableStateOf("") }
+    var longOutput by remember { mutableStateOf("") }
+    var longProgress by remember { mutableIntStateOf(0) }
+    var imageUri by remember { mutableStateOf<Uri?>(null) }
+    var audioUri by remember { mutableStateOf<Uri?>(null) }
+    var recognizedText by remember { mutableStateOf("") }
+    var mediaStatus by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
     var translatedRecords by remember { mutableIntStateOf(0) }
     var task by remember { mutableStateOf<Job?>(null) }
 
@@ -90,7 +118,9 @@ private fun PSLinkScreen() {
         }
     }
 
-    val bulkOutputPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-ndjson")) { outputUri ->
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> imageUri = uri }
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> audioUri = uri }
+    val bulkOutputPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { outputUri ->
         val inputUri = sourceUri
         if (outputUri != null && inputUri != null) {
             task = scope.launch {
@@ -100,6 +130,7 @@ private fun PSLinkScreen() {
                 try {
                     ensureModelLoaded(context, modelPath)
                     modelLoaded = true
+                    val sourceName = DocumentFile.fromSingleUri(context, inputUri)?.name.orEmpty().lowercase(Locale.ROOT)
                     withContext(Dispatchers.IO) {
                         val sourceStream = context.contentResolver.openInputStream(inputUri) ?: error("تعذّر فتح ملف المصدر.")
                         val targetStream = context.contentResolver.openOutputStream(outputUri, "wt") ?: error("تعذّر إنشاء ملف النتائج.")
@@ -111,16 +142,16 @@ private fun PSLinkScreen() {
                                     val line = reader.readLine() ?: break
                                     lineNumber++
                                     if (line.isBlank()) { writer.newLine(); continue }
-                                    val record = try { JSONObject(line) } catch (e: Exception) { error("السطر $lineNumber ليس كائن JSON صالحًا: ${e.message}") }
-                                    val field = listOf("text", "source_text", "source_en", "text_en", "en", "content", "dialogue", "line", "source").firstOrNull { record.opt(it) is String }
-                                        ?: error("لم أجد حقل النص في السطر $lineNumber.")
-                                    val sourceText = record.optString(field)
-                                    if (sourceText.isNotBlank()) {
-                                        val prompt = translationPrompt(sourceText, profile, preserveProfanity)
-                                        val translated = NativeLlama.translate(prompt, 256)
-                                        record.put("target_ar", translated.trim())
+                                    if (sourceName.endsWith(".txt")) {
+                                        writer.write(translateLongText(line, profile, preserveProfanity))
+                                    } else {
+                                        val record = try { JSONObject(line) } catch (e: Exception) { error("السطر $lineNumber ليس كائن JSON صالحًا: ${e.message}") }
+                                        val field = listOf("text", "source_text", "source_en", "text_en", "en", "content", "dialogue", "line", "source").firstOrNull { record.opt(it) is String }
+                                            ?: error("لم أجد حقل النص في السطر $lineNumber.")
+                                        val sourceText = record.optString(field)
+                                        if (sourceText.isNotBlank()) record.put("target_ar", translateLongText(sourceText, profile, preserveProfanity))
+                                        writer.write(record.toString())
                                     }
-                                    writer.write(record.toString())
                                     writer.newLine()
                                     if (lineNumber % 8 == 0) writer.flush()
                                     translatedRecords = lineNumber
@@ -249,7 +280,38 @@ private fun PSLinkScreen() {
                     Text("تراعي التعليمات العامية الأمريكية والتعابير والسخرية وسياق اللعبة. لا يمكن ضمان فهم كل أكسنت أو سطر غامض.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
-                SectionCard("٣ · ترجمة سريعة", "أدخل سطرًا واحدًا للترجمة فورًا دون اتصال بعد تحميل النموذج.", Icons.Default.Translate) {
+                SectionCard("٣ · مساحة ترجمة النصوص الطويلة", "اكتب أو الصق نصًا مطولًا؛ يُجزّأ عند الفقرات والجمل، وتظهر حالة تقدم المقاطع.", Icons.Default.Translate) {
+                    Text("من الإنجليزية الأمريكية إلى العربية · يحافظ قدر الإمكان على الفقرات", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(value = longSource, onValueChange = { longSource = it }, label = { Text("النص الإنجليزي الطويل") }, placeholder = { Text("الصق الحوار أو النص هنا…") }, minLines = 7, modifier = Modifier.fillMaxWidth().heightIn(min = 190.dp), enabled = !busy)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            task = scope.launch {
+                                busy = true; longOutput = ""; longProgress = 0; status = "جارٍ تقسيم النص وتجهيز النموذج…"
+                                try {
+                                    ensureModelLoaded(context, modelPath); modelLoaded = true
+                                    val parts = splitForTranslation(longSource)
+                                    val translated = StringBuilder()
+                                    parts.forEachIndexed { index, part ->
+                                        status = "ترجمة المقطع ${index + 1} من ${parts.size}…"
+                                        val result = withContext(Dispatchers.IO) { NativeLlama.translate(translationPrompt(part, profile, preserveProfanity), 320).trim() }
+                                        if (translated.isNotEmpty()) translated.append("\n\n")
+                                        translated.append(result); longProgress = index + 1; longOutput = translated.toString()
+                                    }
+                                    status = "اكتملت ترجمة ${parts.size} مقطعًا على الجهاز. راجع الأسماء والسياق قبل النشر."
+                                } catch (e: Exception) { status = e.localizedMessage ?: "تعذّرت ترجمة النص الطويل." }
+                                finally { busy = false; task = null }
+                            }
+                        }, enabled = !busy && longSource.isNotBlank() && (modelLoaded || modelPath?.isFile == true), modifier = Modifier.weight(1f)) { Text("ترجمة النص الطويل") }
+                        OutlinedButton(onClick = { longSource = ""; longOutput = ""; longProgress = 0 }, enabled = !busy) { Text("مسح") }
+                    }
+                    if (busy && longProgress > 0) Text("أُنجز $longProgress مقطعًا.", style = MaterialTheme.typography.labelMedium)
+                    if (longOutput.isNotBlank()) {
+                        OutlinedTextField(value = longOutput, onValueChange = {}, readOnly = true, label = { Text("الترجمة العربية") }, minLines = 7, modifier = Modifier.fillMaxWidth())
+                        OutlinedButton(onClick = { clipboard.setText(AnnotatedString(longOutput)); status = "نُسخت الترجمة." }) { Text("نسخ الترجمة") }
+                    }
+                }
+
+                SectionCard("٤ · ترجمة سريعة", "أدخل سطرًا قصيرًا للترجمة بعد تحميل النموذج.", Icons.Default.Translate) {
                     OutlinedTextField(value = input, onValueChange = { input = it }, label = { Text("النص الإنجليزي") }, minLines = 3, modifier = Modifier.fillMaxWidth(), enabled = !busy)
                     Button(onClick = {
                         task = scope.launch {
@@ -266,11 +328,60 @@ private fun PSLinkScreen() {
                     if (output.isNotBlank()) OutlinedTextField(value = output, onValueChange = {}, readOnly = true, label = { Text("الترجمة العربية") }, minLines = 3, modifier = Modifier.fillMaxWidth())
                 }
 
-                SectionCard("٤ · ترجمة ملف JSONL", "يعالج السجلات واحدًا تلو الآخر ويحفظ نسخة جديدة؛ لا يعدّل الأصل.", Icons.Default.FolderOpen) {
-                    OutlinedButton(onClick = { filePicker.launch(arrayOf("application/json", "application/x-ndjson", "text/plain", "*/*")) }, modifier = Modifier.fillMaxWidth(), enabled = !busy) { Text("اختيار ملف JSONL") }
+                SectionCard("٥ · ترجمة ملفات TXT وJSONL", "TXT سطرًا بسطر، أو JSONL يحوي كائنًا بكل سطر. يُحفظ ملف نتائج جديد ولا يتغير المصدر.", Icons.Default.FolderOpen) {
+                    OutlinedButton(onClick = { filePicker.launch(arrayOf("application/json", "application/x-ndjson", "text/plain", "*/*")) }, modifier = Modifier.fillMaxWidth(), enabled = !busy) { Text("اختيار ملف TXT أو JSONL") }
                     Text(sourceUri?.let { DocumentFile.fromSingleUri(context, it)?.name ?: "تم اختيار ملف" } ?: "لم يتم اختيار ملف", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(onClick = { bulkOutputPicker.launch("pslink_translated.jsonl") }, enabled = !busy && sourceUri != null && (modelLoaded || modelPath?.isFile == true), modifier = Modifier.fillMaxWidth()) { Text("بدء ترجمة الملف وحفظ نسخة") }
+                    Button(onClick = { bulkOutputPicker.launch(if (DocumentFile.fromSingleUri(context, sourceUri!!)?.name.orEmpty().endsWith(".txt", ignoreCase = true)) "pslink_translated.txt" else "pslink_translated.jsonl") }, enabled = !busy && sourceUri != null && (modelLoaded || modelPath?.isFile == true), modifier = Modifier.fillMaxWidth()) { Text("بدء ترجمة الملف وحفظ نسخة") }
                     if (busy && translatedRecords > 0) Text("تمت معالجة $translatedRecords سجلًا…", style = MaterialTheme.typography.bodySmall)
+                }
+
+                SectionCard("٦ · ترجمة صورة", "استخراج النص الإنجليزي من صورة عبر ML Kit OCR، ثم ترجمته محليًا. التعرف المضمّن مخصص للكتابة اللاتينية ولا يدعم العربية.", Icons.Default.Image) {
+                    OutlinedButton(onClick = { imagePicker.launch("image/*") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (imageUri == null) "اختيار صورة" else "تغيير الصورة") }
+                    Button(onClick = {
+                        val uri = imageUri ?: return@Button
+                        task = scope.launch {
+                            busy = true; mediaStatus = "جارٍ استخراج النص من الصورة…"
+                            try {
+                                val extracted = withContext(Dispatchers.IO) {
+                                    val image = InputImage.fromFilePath(context, uri)
+                                    val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                                    try { Tasks.await(recognizer.process(image)).text } finally { recognizer.close() }
+                                }
+                                if (extracted.isBlank()) error("لم يُعثر على نص مقروء. جرّب صورة أوضح وبالكتابة اللاتينية.")
+                                longSource = extracted
+                                ensureModelLoaded(context, modelPath); modelLoaded = true
+                                val parts = splitForTranslation(extracted)
+                                longOutput = parts.map { part -> withContext(Dispatchers.IO) { NativeLlama.translate(translationPrompt(part, profile, preserveProfanity), 320).trim() } }.joinToString("\n\n")
+                                mediaStatus = "اكتمل OCR والترجمة. تمت إضافة النص المستخرج إلى مساحة النص الطويل. تحقق من دقة OCR يدويًا."
+                                status = mediaStatus
+                            } catch (e: Exception) { mediaStatus = "تعذّر OCR أو الترجمة: ${e.localizedMessage ?: "خطأ غير معروف"}"; status = mediaStatus }
+                            finally { busy = false; task = null }
+                        }
+                    }, enabled = !busy && imageUri != null && (modelLoaded || modelPath?.isFile == true), modifier = Modifier.fillMaxWidth()) { Text("استخراج النص وترجمته") }
+                    if (mediaStatus.isNotBlank()) Text(mediaStatus, style = MaterialTheme.typography.bodySmall)
+                }
+
+                SectionCard("٧ · ترجمة ملف صوتي", "تفريغ الكلام الإنجليزي على الجهاز ثم تمريره إلى نموذج الترجمة. يعتمد توفر خدمة ML Kit ونموذجها على الجهاز؛ ملفات MP3/WAV/FLAC/M4A/OGG.", Icons.Default.Mic) {
+                    OutlinedButton(onClick = { audioPicker.launch(arrayOf("audio/mpeg", "audio/wav", "audio/flac", "audio/mp4", "audio/ogg", "audio/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (audioUri == null) "اختيار ملف صوتي" else "تغيير الملف الصوتي") }
+                    Button(onClick = {
+                        val uri = audioUri ?: return@Button
+                        task = scope.launch {
+                            busy = true; mediaStatus = "جارٍ فحص توفر التعرف الصوتي على هذا الجهاز…"
+                            try {
+                                val transcript = transcribeEnglishAudio(context, uri) { message -> mediaStatus = message }
+                                if (transcript.isBlank()) error("لم تُنتج خدمة التعرف نصًا. تحقق من الملف وصيغته.")
+                                recognizedText = transcript; longSource = transcript
+                                ensureModelLoaded(context, modelPath); modelLoaded = true
+                                val parts = splitForTranslation(transcript)
+                                longOutput = parts.map { part -> withContext(Dispatchers.IO) { NativeLlama.translate(translationPrompt(part, profile, preserveProfanity), 320).trim() } }.joinToString("\n\n")
+                                mediaStatus = "اكتمل التفريغ والترجمة محليًا. راجع التفريغ؛ الضوضاء والأكسنت قد تؤثر في الدقة."
+                                status = mediaStatus
+                            } catch (e: Exception) { mediaStatus = "تعذّر تفريغ الصوت أو ترجمته: ${e.localizedMessage ?: "الخدمة غير متاحة على هذا الجهاز"}"; status = mediaStatus }
+                            finally { busy = false; task = null }
+                        }
+                    }, enabled = !busy && audioUri != null && (modelLoaded || modelPath?.isFile == true), modifier = Modifier.fillMaxWidth()) { Text("تفريغ الصوت وترجمته") }
+                    if (recognizedText.isNotBlank()) OutlinedTextField(value = recognizedText, onValueChange = {}, readOnly = true, label = { Text("النص الإنجليزي المتعرف عليه") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    if (mediaStatus.isNotBlank()) Text(mediaStatus, style = MaterialTheme.typography.bodySmall)
                 }
 
                 if (busy) {
@@ -281,7 +392,7 @@ private fun PSLinkScreen() {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF302317))) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Text("تنبيه الأداء", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text("التشغيل على CPU داخل الهاتف. ترجمة آلاف الأسطر ممكنة تدريجيًا عبر ملف JSONL، لكنها ليست فورية؛ الزمن والذاكرة والحرارة تختلف بحسب الهاتف. هذه النسخة لا تتضمن حفظ نقطة استئناف تلقائيًا إذا أُغلقت أثناء المعالجة.", style = MaterialTheme.typography.bodySmall)
+                        Text("التشغيل على CPU داخل الهاتف. ترجمة آلاف الأسطر ممكنة تدريجيًا عبر TXT أو JSONL، لكنها ليست فورية؛ الزمن والذاكرة والحرارة تختلف بحسب الهاتف. هذه النسخة لا تتضمن حفظ نقطة استئناف تلقائيًا إذا أُغلقت أثناء المعالجة.", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -312,6 +423,50 @@ private suspend fun ensureModelLoaded(context: Context, path: java.io.File?) = w
     val threads = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 4)
     val errorMessage = NativeLlama.load(model.absolutePath, 2048, threads)
     if (errorMessage != null) error(errorMessage)
+}
+
+private fun translateLongText(text: String, profile: String, preserveProfanity: Boolean): String =
+    splitForTranslation(text).joinToString("\n\n") { chunk -> NativeLlama.translate(translationPrompt(chunk, profile, preserveProfanity), 320).trim() }
+
+private suspend fun transcribeEnglishAudio(context: Context, uri: Uri, onStatus: (String) -> Unit): String {
+    if (android.os.Build.VERSION.SDK_INT < 31) error("التعرف الصوتي المحلي يتطلب Android 12 (API 31) أو أحدث في وضع الإنجليزية الأساسي.")
+    val recognizer = SpeechRecognition.getClient(speechRecognizerOptions {
+        locale = Locale.US
+        preferredMode = SpeechRecognizerOptions.Mode.MODE_BASIC
+    })
+    try {
+        when (recognizer.checkStatus()) {
+            FeatureStatus.AVAILABLE -> onStatus("نموذج التعرف الصوتي متاح؛ جارٍ تفريغ الملف…")
+            FeatureStatus.DOWNLOADABLE -> {
+                onStatus("جارٍ تنزيل نموذج التعرف الصوتي من خدمة ML Kit…")
+                var completed = false
+                recognizer.download.collect { state ->
+                    when (state) {
+                        is DownloadStatus.DownloadCompleted -> { completed = true; onStatus("اكتمل نموذج الصوت؛ جارٍ التفريغ…") }
+                        is DownloadStatus.DownloadProgress -> onStatus("جارٍ تنزيل نموذج التعرف الصوتي…")
+                        is DownloadStatus.DownloadFailed -> error("فشل تنزيل نموذج التعرف الصوتي على الجهاز.")
+                        else -> Unit
+                    }
+                }
+                if (!completed) error("انتهى تدفق تنزيل نموذج الصوت دون تأكيد اكتماله.")
+            }
+            FeatureStatus.DOWNLOADING -> error("نموذج التعرف الصوتي قيد التنزيل حاليًا. انتظر اكتماله ثم أعد المحاولة.")
+            else -> error("خدمة التعرف الصوتي غير متاحة على هذا الجهاز أو بهذا الإصدار من خدمات Google.")
+        }
+        val audio = AudioSource.fromUri(context, uri)
+        val transcript = StringBuilder()
+        try {
+            val request = speechRecognizerRequest { audioSource = audio }
+            recognizer.startRecognition(request).collect { response ->
+                when (response) {
+                    is SpeechRecognizerResponse.FinalTextResponse -> if (response.text.isNotBlank()) transcript.append(response.text).append(' ')
+                    is SpeechRecognizerResponse.ErrorResponse -> error("خطأ في التعرف على الصوت: ${response.e.message ?: "صيغة غير مدعومة أو نموذج غير متاح"}")
+                    else -> Unit
+                }
+            }
+        } finally { audio.close() }
+        return transcript.toString().trim()
+    } finally { recognizer.close() }
 }
 
 private fun translationPrompt(text: String, profile: String, preserveProfanity: Boolean): String {

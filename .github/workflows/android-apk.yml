@@ -60,6 +60,9 @@ jobs:
       - name: Install pinned native build tools
         run: sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"
 
+      - name: Run Android JVM unit tests
+        run: gradle --no-daemon :android:testDebugUnitTest
+
       - name: Build debug APK
         run: gradle --no-daemon :android:assembleDebug
 
