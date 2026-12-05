@@ -6,6 +6,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TranslationCustomizationTest {
+    @Test fun placeholderProtectionHandlesSpecialCharactersWithoutRegex() {
+        val source = "Hello {PLAYER_NAME}, open [MISSION_ID] ${'$'}{ITEM_ID} <tag> %VALUE and use +[_A-Za-z0-9]%"
+        val prepared = TranslationCustomization.prepareForQwenGlossary(source, "")
+        assertTrue(prepared.replacements.values.containsAll(
+            listOf("{PLAYER_NAME}", "[MISSION_ID]", "${'$'}{ITEM_ID}", "<tag>", "%VALUE"),
+        ))
+        assertTrue(prepared.protectedText.contains("+[_A-Za-z0-9]%"))
+        assertEquals(source, TranslationCustomization.restoreProtectedTokens(prepared.protectedText, prepared))
+    }
+
+    @Test fun glossaryContainingRegexCharactersIsTreatedAsPlainText() {
+        val prepared = TranslationCustomization.prepareForQwenGlossary(
+            "Use +[_A-Za-z0-9]% now", "+[_A-Za-z0-9]% => استخدم الرمز",
+        )
+        assertEquals("Use استخدم الرمز now", TranslationCustomization.restoreProtectedTokens(prepared.protectedText, prepared))
+    }
+
     @Test fun parsesUserGlossaryAndSortsLongPhrasesFirst() {
         val entries = TranslationCustomization.parseGlossary(
             "# comment\ncar => سيارة\npolice car => سيارة شرطة\ninvalid line\n",

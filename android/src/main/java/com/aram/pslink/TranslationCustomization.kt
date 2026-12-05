@@ -14,6 +14,82 @@ internal data class MlKitPreparedText(
     val expectedOccurrences: Map<String, Int>,
 )
 
+internal data class ProtectedTokenReplacement(val text: String, val marker: String, val count: Int)
+
+/** Finds placeholders without compiling any regular expression, including user-controlled text. */
+internal fun protectedTokenRanges(text: String): List<IntRange> {
+    val ranges = mutableListOf<IntRange>()
+    var i = 0
+    while (i < text.length) {
+        val start = i
+        val end = when {
+            text[i] == '$' && i + 1 < text.length && text[i + 1] == '{' -> text.indexOf('}', i + 2)
+            text[i] == '{' -> text.indexOf('}', i + 1)
+            text[i] == '[' -> text.indexOf(']', i + 1)
+            text[i] == '<' -> text.indexOf('>', i + 1)
+            text[i] == '%' && i + 1 < text.length && (text[i + 1].isLetterOrDigit() || text[i + 1] == '_') -> {
+                var j = i + 1
+                while (j < text.length && (text[j].isLetterOrDigit() || text[j] == '_')) j++
+                j - 1
+            }
+            else -> -1
+        }
+        if (end >= start) {
+            ranges += start..end
+            i = end + 1
+        } else i++
+    }
+    return ranges
+}
+
+private fun isWordBoundaryChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
+
+internal fun replaceWholePhraseIgnoreCase(text: String, source: String, nextMarker: () -> Int): ProtectedTokenReplacement? {
+    if (source.isBlank()) return null
+    val hits = mutableListOf<IntRange>()
+    var cursor = 0
+    while (cursor <= text.length - source.length) {
+        val found = text.indexOf(source, cursor, ignoreCase = true)
+        if (found < 0) break
+        val before = found == 0 || !isWordBoundaryChar(text[found - 1])
+        val afterIndex = found + source.length
+        val after = afterIndex == text.length || !isWordBoundaryChar(text[afterIndex])
+        if (before && after) hits += found until afterIndex
+        cursor = found + 1
+    }
+    if (hits.isEmpty()) return null
+    val marker = "ZXQPSLINKTOKEN${nextMarker()}QXZ"
+    val out = StringBuilder(text)
+    hits.asReversed().forEach { out.replace(it.first, it.last + 1, marker) }
+    return ProtectedTokenReplacement(out.toString(), marker, hits.size)
+}
+
+internal fun countIgnoreCase(text: String, needle: String): Int {
+    if (needle.isEmpty()) return 0
+    var count = 0
+    var cursor = 0
+    while (cursor <= text.length - needle.length) {
+        val found = text.indexOf(needle, cursor, ignoreCase = true)
+        if (found < 0) break
+        count++
+        cursor = found + needle.length
+    }
+    return count
+}
+
+internal fun replaceIgnoreCase(text: String, needle: String, replacement: String): String {
+    if (needle.isEmpty()) return text
+    val out = StringBuilder()
+    var cursor = 0
+    while (cursor < text.length) {
+        val found = text.indexOf(needle, cursor, ignoreCase = true)
+        if (found < 0) { out.append(text, cursor, text.length); break }
+        out.append(text, cursor, found).append(replacement)
+        cursor = found + needle.length
+    }
+    return out.toString()
+}
+
 internal object TranslationCustomization {
     fun parseGlossary(raw: String): List<Pair<String, String>> {
         // Case-insensitive keying means a later user entry replaces an earlier variant
@@ -100,24 +176,20 @@ internal object TranslationCustomization {
         var result = text
         var markerIndex = 0
 
-        val tokens = Regex("""\$\{[^}]*}|\{[^}]*}|\[[^]]*]|<[^>]*>|%[A-Za-z0-9_]+""")
-        tokens.findAll(result).toList().asReversed().forEach { match ->
+        protectedTokenRanges(result).asReversed().forEach { range ->
             var marker: String
             do { marker = "ZXQPSLINKTOKEN${markerIndex++}QXZ" } while (result.contains(marker, ignoreCase = true))
-            replacements[marker] = match.value
+            replacements[marker] = result.substring(range)
             expectedOccurrences[marker] = 1
-            result = result.replaceRange(match.range, marker)
+            result = result.replaceRange(range, marker)
         }
 
         TranslationCustomization.parseGlossary(glossary).forEach { (source, target) ->
-            val pattern = Regex("(?i)(?<![\\p{L}\\p{N}_])${Regex.escape(source)}(?![\\p{L}\\p{N}_])")
-            val matches = pattern.findAll(result).toList()
-            if (matches.isNotEmpty()) {
-                var marker: String
-                do { marker = "ZXQPSLINKTOKEN${markerIndex++}QXZ" } while (result.contains(marker, ignoreCase = true))
-                result = pattern.replace(result, marker)
-                replacements[marker] = target
-                expectedOccurrences[marker] = matches.size
+            val replacement = replaceWholePhraseIgnoreCase(result, source) { markerIndex++ }
+            if (replacement != null) {
+                result = replacement.text
+                replacements[replacement.marker] = target
+                expectedOccurrences[replacement.marker] = replacement.count
             }
         }
         return MlKitPreparedText(result, replacements, expectedOccurrences)
@@ -142,25 +214,18 @@ internal object TranslationCustomization {
 
         fun protect(source: String, target: String) {
             if (source.isBlank() || target.isBlank()) return
-            val pattern = Regex("(?i)(?<![\\p{L}\\p{N}_])${Regex.escape(source)}(?![\\p{L}\\p{N}_])")
-            val occurrences = pattern.findAll(result).count()
-            if (occurrences == 0) return
-            var marker: String
-            do {
-                marker = "ZXQPSLINKTOKEN${markerIndex++}QXZ"
-            } while (result.contains(marker, ignoreCase = true))
-            result = pattern.replace(result, marker)
-            replacements[marker] = target
-            expectedOccurrences[marker] = occurrences
+            val replacement = replaceWholePhraseIgnoreCase(result, source) { markerIndex++ } ?: return
+            result = replacement.text
+            replacements[replacement.marker] = target
+            expectedOccurrences[replacement.marker] = replacement.count
         }
 
         // Protect existing game placeholders and markup before changing source phrases.
-        val protectedTokens = Regex("""\$\{[^}]*}|\{[^}]*}|\[[^]]*]|<[^>]*>|%[A-Za-z0-9_]+""")
-        protectedTokens.findAll(result).toList().asReversed().forEach { match ->
+        protectedTokenRanges(result).asReversed().forEach { range ->
             val marker = "ZXQPSLINKTOKEN${markerIndex++}QXZ"
-            replacements[marker] = match.value
+            replacements[marker] = result.substring(range)
             expectedOccurrences[marker] = 1
-            result = result.replaceRange(match.range, marker)
+            result = result.replaceRange(range, marker)
         }
 
         val profanityRules = if (preserveProfanity) {
@@ -238,12 +303,12 @@ internal object TranslationCustomization {
     fun restoreProtectedTokens(translated: String, prepared: MlKitPreparedText): String {
         var result = translated
         prepared.replacements.forEach { (marker, target) ->
-            val actualCount = Regex(Regex.escape(marker), RegexOption.IGNORE_CASE).findAll(result).count()
+            val actualCount = countIgnoreCase(result, marker)
             val expectedCount = prepared.expectedOccurrences[marker] ?: 1
             require(actualCount == expectedCount) {
                 "لم يحافظ محرك الترجمة على علامة مصطلح أو placeholder؛ أوقفت اعتماد هذه النتيجة لحماية النص التقني."
             }
-            result = result.replace(marker, target, ignoreCase = true)
+            result = replaceIgnoreCase(result, marker, target)
         }
         return result
     }

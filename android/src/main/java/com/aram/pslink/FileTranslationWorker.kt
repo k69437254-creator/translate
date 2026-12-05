@@ -94,12 +94,12 @@ internal class FileTranslationWorker(
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Lumen Lingua file translation", NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(CHANNEL_ID, "Vellum Translate file translation", NotificationManager.IMPORTANCE_LOW),
             )
         }
         val notification = Notification.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Lumen Lingua")
+            .setContentTitle("Vellum Translate")
             .setContentText("تعمل ترجمة الملف في الخلفية")
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_PROGRESS)

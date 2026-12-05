@@ -18,8 +18,7 @@ internal fun splitForTranslation(text: String, maxChars: Int = 700): List<String
         } else {
             var remaining = clean
             while (remaining.length > maxChars) {
-                val protectedPattern = Regex("""\$\{[^}]*}|\{[^}]*}|\[[^]]*]|<[^>]*>|%[A-Za-z0-9_]+""")
-                val protectedRanges = protectedPattern.findAll(remaining).map { it.range }.toList()
+                val protectedRanges = protectedTokenRanges(remaining)
                 var cut = remaining.lastIndexOf(' ', maxChars)
                 while (cut >= maxChars / 2 && protectedRanges.any { cut in it }) {
                     cut = remaining.lastIndexOf(' ', cut - 1)

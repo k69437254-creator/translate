@@ -1,4 +1,4 @@
-name: Lumen Lingua Android APK
+name: Vellum Translate Android APK
 
 on:
   push:
@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: lumen-lingua-android-${{ github.ref }}
+  group: vellum-translate-android-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "${PSLINK_KEYSTORE_BASE64:-}" && -n "${PSLINK_KEYSTORE_PASSWORD:-}" && -n "${PSLINK_KEY_ALIAS:-}" && -n "${PSLINK_KEY_PASSWORD:-}" ]]; then
-            key_path="$RUNNER_TEMP/lumen-lingua-stable-signing.jks"
+            key_path="$RUNNER_TEMP/vellum-translate-stable-signing.jks"
             printf '%s' "$PSLINK_KEYSTORE_BASE64" | base64 --decode > "$key_path"
             test -s "$key_path"
             chmod 600 "$key_path"
@@ -130,7 +130,7 @@ jobs:
           for abi in arm64-v8a armeabi-v7a; do
             source_apk="$(find "$apk_dir" -maxdepth 1 -type f -name "*${abi}*.apk" -print -quit)"
             test -n "$source_apk"
-            target_apk="dist/Lumen-Lingua-${abi}.apk"
+            target_apk="dist/Vellum-Translate-${abi}.apk"
             cp "$source_apk" "$target_apk"
             unzip -tq "$target_apk"
             "$zipalign" -c -v 4 "$target_apk"
@@ -160,7 +160,7 @@ jobs:
       - name: Upload installable APK files and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: lumen-lingua-installers
+          name: vellum-translate-installers
           path: dist/*
           if-no-files-found: error
           retention-days: 14

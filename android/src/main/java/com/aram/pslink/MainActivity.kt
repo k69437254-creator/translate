@@ -375,7 +375,7 @@ private fun PSLinkApp() {
                 TopAppBar(
                     title = {
                         Column {
-                            Text("Lumen Lingua", fontWeight = FontWeight.Bold)
+                            Text("Vellum Translate", fontWeight = FontWeight.Bold)
                             Text("ترجمة ذكية حقيقية · English → العربية", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     },
@@ -557,9 +557,9 @@ private fun LumenHero(modelReady: Boolean, busy: Boolean) {
     Box(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF241B42), Color(0xFF10131F), Color(0xFF1D2537))), RoundedCornerShape(28.dp)).border(1.dp, Color(0xFF55477C), RoundedCornerShape(28.dp)).padding(20.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ComposeImage(painterResource(com.aram.pslink.R.drawable.ic_lumen_mark), contentDescription = "Lumen Lingua", alpha = pulse, modifier = Modifier.heightIn(max = 58.dp))
+                ComposeImage(painterResource(com.aram.pslink.R.drawable.ic_lumen_mark), contentDescription = "Vellum Translate", alpha = pulse, modifier = Modifier.heightIn(max = 58.dp))
                 Column {
-                    Text("LUMEN LINGUA", style = MaterialTheme.typography.labelLarge, color = Color(0xFFE6C78A), fontWeight = FontWeight.Bold)
+                    Text("VELLUM TRANSLATE", style = MaterialTheme.typography.labelLarge, color = Color(0xFFE6C78A), fontWeight = FontWeight.Bold)
                     Text("ترجمة تُضيء المعنى", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 }
             }
@@ -997,7 +997,7 @@ private suspend fun installModel(context: Context, onProgress: (Long, Long) -> U
             connectTimeout = 30_000
             readTimeout = 60_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Lumen Lingua/1.0")
+            setRequestProperty("User-Agent", "Vellum Translate/1.0")
             if (offset > 0) setRequestProperty("Range", "bytes=$offset-")
         }
         val code = connection.responseCode
