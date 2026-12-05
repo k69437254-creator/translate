@@ -23,7 +23,7 @@ def _checkpoint_path(source: Path, explicit: str | None) -> Path:
 
 
 def cmd_models_list(_: argparse.Namespace) -> int:
-    print("Official Tencent Hy-MT3 GGUF models (Apache-2.0 model license):")
+    print("Local GGUF dialogue translation models:")
     for key, spec in MODELS.items():
         print(f"  {key:9} {spec.label:32} ~{spec.size_gb:>5.2f} GB  {spec.quality}")
         print(f"            {spec.repo_id}/{spec.filename}")
@@ -158,7 +158,7 @@ def build_parser() -> argparse.ArgumentParser:
     translate.add_argument("--batch-size", type=int, default=4)
     translate.add_argument("--max-batch-chars", type=int, default=9000)
     translate.add_argument("--max-output-tokens", type=int, default=1024)
-    translate.add_argument("--temperature", type=float, default=0.7)
+    translate.add_argument("--temperature", type=float, default=0.3)
     translate.add_argument("--context-size", type=int, default=8192)
     translate.add_argument("--parallel", type=int, default=1)
     translate.add_argument("--port", type=int, default=18991)

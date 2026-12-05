@@ -83,6 +83,22 @@ class TranslationPipeline:
         self.review_count = 0
 
     def _translate_items(self, batch: list[dict[str, Any]], attempts: int = 1) -> None:
+        pending: list[dict[str, Any]] = []
+        for item in batch:
+            cached = self.checkpoint.get_cached_translation(item["text"])
+            if cached:
+                target, metadata = cached
+                issues = validate_translation(item["text"], target)
+                self.checkpoint.save_success(item["id"], item["text"], target, issues, attempts, metadata)
+                self.completed_this_run += 1
+                if issues:
+                    self.review_count += 1
+            else:
+                pending.append(item)
+        if not pending:
+            self.checkpoint.commit()
+            return
+        batch = pending
         prompt = build_batch_prompt(
             batch, profile=self.profile, glossary=self.glossary, dialect_analysis=self.dialect_analysis
         )
@@ -103,6 +119,7 @@ class TranslationPipeline:
                 self.checkpoint.save_success(
                     source_item["id"], source_item["text"], translated_item["target_ar"], issues, attempts, metadata
                 )
+                self.checkpoint.save_cached_translation(source_item["text"], translated_item["target_ar"], metadata)
                 self.completed_this_run += 1
                 if issues:
                     self.review_count += 1

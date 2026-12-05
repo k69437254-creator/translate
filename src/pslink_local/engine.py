@@ -104,11 +104,11 @@ class LocalLlamaServer:
 
     def translate_prompt(self, prompt: str, max_tokens: int = 1024, temperature: float = 0.0) -> str:
         payload: dict[str, Any] = {
-            "model": "local-hy-mt3",
+            "model": "local-qwen-dialogue",
             "messages": [{"role": "user", "content": prompt}],
             "temperature": temperature,
-            "top_p": 1.0 if self.model_key == "quality" else 0.6,
-            "top_k": -1 if self.model_key == "quality" else 20,
+            "top_p": 0.95 if self.model_key == "quality" else 0.9,
+            "top_k": -1 if self.model_key == "quality" else 40,
             "repeat_penalty": 1.0 if self.model_key == "quality" else 1.05,
             "max_tokens": max_tokens,
             "stream": False,

@@ -27,6 +27,15 @@ class Checkpoint:
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )"""
         )
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS translation_cache (
+                source_hash TEXT PRIMARY KEY,
+                source_text TEXT NOT NULL,
+                target_ar TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )"""
+        )
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(translations)").fetchall()}
         if "metadata_json" not in columns:
             self.db.execute("ALTER TABLE translations ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}' ")
@@ -69,6 +78,28 @@ class Checkpoint:
 
     def commit(self) -> None:
         self.db.commit()
+
+    def get_cached_translation(self, source_text: str) -> tuple[str, dict] | None:
+        row = self.db.execute(
+            "SELECT source_text,target_ar,metadata_json FROM translation_cache WHERE source_hash=?",
+            (self.source_hash(source_text),),
+        ).fetchone()
+        if not row or row[0] != source_text:
+            return None
+        try:
+            metadata = json.loads(row[2] or "{}")
+        except json.JSONDecodeError:
+            metadata = {}
+        return str(row[1]), metadata
+
+    def save_cached_translation(self, source_text: str, target_ar: str, metadata: dict | None = None) -> None:
+        self.db.execute(
+            """INSERT INTO translation_cache(source_hash,source_text,target_ar,metadata_json)
+               VALUES(?,?,?,?) ON CONFLICT(source_hash) DO UPDATE SET
+               source_text=excluded.source_text,target_ar=excluded.target_ar,
+               metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP""",
+            (self.source_hash(source_text), source_text, target_ar, json.dumps(metadata or {}, ensure_ascii=False)),
+        )
 
     def counts(self) -> dict[str, int]:
         rows = self.db.execute("SELECT status,COUNT(*) FROM translations GROUP BY status").fetchall()

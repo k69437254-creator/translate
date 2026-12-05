@@ -1,4 +1,4 @@
-"""Official Tencent Hy-MT3 GGUF model registry."""
+"""Local GGUF model registry for the fast dialogue translator."""
 from dataclasses import dataclass
 
 
@@ -15,11 +15,11 @@ class ModelSpec:
 MODELS: dict[str, ModelSpec] = {
     "fast": ModelSpec(
         key="fast",
-        label="Hy-MT3 1.8B Q4_K_M",
-        repo_id="tencent/Hy-MT3-1.8B-GGUF",
-        filename="Hy-MT3-1.8B-Q4_K_M.gguf",
-        size_gb=1.35,
-        quality="أسرع وأقل استهلاكًا للذاكرة؛ مناسب لاختبار الدفعات",
+        label="Qwen2.5-0.5B-Instruct Q4_K_M",
+        repo_id="Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+        filename="qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        size_gb=0.40,
+        quality="خفيف وسريع للحوار والعامية؛ مناسب للهواتف والأجهزة محدودة الذاكرة",
     ),
     "balanced": ModelSpec(
         key="balanced",
@@ -27,7 +27,7 @@ MODELS: dict[str, ModelSpec] = {
         repo_id="tencent/Hy-MT3-7B-GGUF",
         filename="Hy-MT3-7B-Q4_K_M.gguf",
         size_gb=5.15,
-        quality="توازن بين الجودة والموارد",
+        quality="خيار جودة أعلى للأجهزة ذات الذاكرة الكبيرة",
     ),
     "quality": ModelSpec(
         key="quality",
@@ -35,7 +35,7 @@ MODELS: dict[str, ModelSpec] = {
         repo_id="tencent/Hy-MT3-30B-A3B-GGUF",
         filename="Hy-MT3-30B-A3B-Q4_K_M.gguf",
         size_gb=19.5,
-        quality="الخيار المستهدف لجودة توطين الألعاب؛ يحتاج ذاكرة GPU أكبر",
+        quality="الخيار المستهدف لجودة التوطين؛ يحتاج ذاكرة كبيرة",
     ),
 }
 

@@ -54,6 +54,14 @@ class PipelineTests(unittest.TestCase):
         parsed = parse_model_json('[{"id":"x","target_ar":"مرحبا"}]')
         self.assertEqual(parsed[0]["id"], "x")
 
+    def test_translation_cache_reuses_duplicate_source_text(self):
+        checkpoint = Checkpoint(self.root / "cache.sqlite3")
+        checkpoint.save_cached_translation("Same line", "السطر نفسه", {"confidence": "high"})
+        checkpoint.commit()
+        self.assertEqual(checkpoint.get_cached_translation("Same line"), ("السطر نفسه", {"confidence": "high"}))
+        self.assertIsNone(checkpoint.get_cached_translation("Different line"))
+        checkpoint.close()
+
     def test_placeholder_guard(self):
         self.assertEqual(validate_translation("Use {name} now", "استخدم {name} الآن"), [])
         self.assertTrue(validate_translation("Use {name} now", "استخدم الاسم الآن"))
