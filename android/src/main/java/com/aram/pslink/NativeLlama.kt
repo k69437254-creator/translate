@@ -10,6 +10,7 @@ internal object NativeLlama {
 
     private external fun loadModelNative(path: String, contextSize: Int, threadCount: Int): String?
     private external fun translateNative(prompt: String, maxTokens: Int): String
+    private external fun cancelTranslationNative()
     private external fun unloadModelNative()
 
     fun load(path: String, contextSize: Int, threadCount: Int): String? {
@@ -22,6 +23,11 @@ internal object NativeLlama {
         val value = translateNative(prompt, maxTokens)
         if (value.startsWith("[[PSLINK_ERROR]]")) throw IllegalStateException(value.removePrefix("[[PSLINK_ERROR]]"))
         return value
+    }
+
+    /** Does not wait for the inference mutex; native generation polls this atomic flag. */
+    fun cancel() {
+        runCatching { cancelTranslationNative() }
     }
 
     fun unload() {

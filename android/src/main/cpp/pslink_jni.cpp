@@ -3,6 +3,7 @@
 #include <llama.h>
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -13,6 +14,7 @@
 static std::mutex g_mutex;
 static llama_model *g_model = nullptr;
 static llama_context *g_context = nullptr;
+static std::atomic<bool> g_cancel_requested{false};
 
 static jstring to_java(JNIEnv *env, const std::string &value) {
     std::vector<jchar> utf16;
@@ -116,6 +118,7 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j_prompt, jint max_tokens) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_model || !g_context) return to_error(env, "حمّل نموذج الترجمة أولًا.");
+    g_cancel_requested.store(false);
 
     const std::string prompt = from_java(env, j_prompt);
     if (prompt.empty()) return to_error(env, "تعذّر قراءة نص الترجمة.");
@@ -202,13 +205,20 @@ Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j
     llama_sampler_chain_add(sampler, llama_sampler_init_dist(42));
 
     std::string output;
+    bool reached_eog = false;
     int32_t position = token_count;
     const int32_t limit = std::clamp<int>(max_tokens, 16, 512);
     char piece[1024];
     for (int32_t generated = 0; generated < limit && position < static_cast<int32_t>(n_ctx); ++generated) {
+        if (g_cancel_requested.load()) {
+            llama_sampler_free(sampler);
+            llama_batch_free(batch);
+            g_cancel_requested.store(false);
+            return to_error(env, "أُلغيت عملية الترجمة بناءً على طلب المستخدم.");
+        }
         const llama_token token = llama_sampler_sample(sampler, g_context, -1);
         llama_sampler_accept(sampler, token);
-        if (llama_vocab_is_eog(vocab, token)) break;
+        if (llama_vocab_is_eog(vocab, token)) { reached_eog = true; break; }
         const int32_t piece_size = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, true);
         if (piece_size > 0) output.append(piece, static_cast<size_t>(piece_size));
         else if (piece_size < 0) {
@@ -233,8 +243,14 @@ Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j
     }
     llama_sampler_free(sampler);
     llama_batch_free(batch);
+    if (!reached_eog) return to_error(env, "وصل التوليد إلى الحد الأقصى قبل علامة نهاية النص؛ لم تُحفظ ترجمة مبتورة. قصّر المقطع أو زد ميزانية الرموز.");
     if (output.empty()) return to_error(env, "لم يُنتج النموذج ترجمة. أعد المحاولة أو تحقق من صيغة GGUF.");
     return to_java(env, output);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_aram_pslink_NativeLlama_cancelTranslationNative(JNIEnv *, jobject) {
+    g_cancel_requested.store(true);
 }
 
 extern "C" JNIEXPORT void JNICALL

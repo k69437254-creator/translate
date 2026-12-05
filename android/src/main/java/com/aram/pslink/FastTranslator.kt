@@ -7,38 +7,61 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/**
- * Fast on-device English -> Arabic translator.
- * ML Kit downloads a small language model once; all subsequent translations run locally.
- */
+/** On-device ML Kit translator. The language model is prepared once per process. */
 internal object FastTranslator {
-    @Volatile
-    private var translator: Translator? = null
+    @Volatile private var translator: Translator? = null
+    @Volatile private var prepared = false
+    private val prepareMutex = Mutex()
 
-    private fun client(): Translator {
-        return translator ?: synchronized(this) {
-            translator ?: Translation.getClient(
-                TranslatorOptions.Builder()
-                    .setSourceLanguage(TranslateLanguage.ENGLISH)
-                    .setTargetLanguage(TranslateLanguage.ARABIC)
-                    .build()
-            ).also { translator = it }
-        }
+    private fun client(): Translator = translator ?: synchronized(this) {
+        translator ?: Translation.getClient(
+            TranslatorOptions.Builder()
+                .setSourceLanguage(TranslateLanguage.ENGLISH)
+                .setTargetLanguage(TranslateLanguage.ARABIC)
+                .build(),
+        ).also { translator = it }
     }
 
     suspend fun prepare() = withContext(Dispatchers.IO) {
-        Tasks.await(client().downloadModelIfNeeded(DownloadConditions.Builder().build()))
+        if (prepared) return@withContext
+        prepareMutex.withLock {
+            if (!prepared) {
+                Tasks.await(client().downloadModelIfNeeded(DownloadConditions.Builder().build()))
+                prepared = true
+            }
+        }
     }
 
     suspend fun translate(text: String): String = withContext(Dispatchers.IO) {
+        require(text.isNotBlank()) { "لا يوجد نص لإرساله إلى محرك ML Kit." }
         prepare()
         Tasks.await(client().translate(text))
     }
 
+    suspend fun translateCustomized(
+        text: String,
+        profile: String,
+        preserveProfanity: Boolean,
+        glossary: String,
+    ): String = withContext(Dispatchers.IO) {
+        require(text.isNotBlank()) { "لا يوجد نص لإرساله إلى محرك ML Kit." }
+        prepare()
+        val protected = TranslationCustomization.prepareForMlKitTokens(
+            text, profile, preserveProfanity, glossary,
+        )
+        val translated = Tasks.await(client().translate(protected.protectedText))
+        TranslationCustomization.restoreMlKitTokens(translated, protected).trim()
+    }
+
     fun close() {
-        translator?.close()
-        translator = null
+        synchronized(this) {
+            translator?.close()
+            translator = null
+            prepared = false
+        }
     }
 }

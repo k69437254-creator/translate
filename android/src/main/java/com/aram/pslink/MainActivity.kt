@@ -78,6 +78,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.getWorkInfoByIdFlow
+import androidx.work.workDataOf
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
@@ -98,8 +103,10 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.net.HttpURLConnection
 import java.net.URL
@@ -107,14 +114,16 @@ import java.security.MessageDigest
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
+import java.util.zip.GZIPInputStream
 
 private const val MODEL_REPO = "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
-private const val MODEL_FILE = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+internal const val MODEL_FILE = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
 private const val MODEL_SIZE = "نحو 491 MB"
-private const val MODEL_SIZE_BYTES = 491_400_032L
+internal const val MODEL_SIZE_BYTES = 491_400_032L
 private const val MODEL_URL = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
 
-private enum class TranslationEngine(val label: String) {
+internal enum class TranslationEngine(val label: String) {
     QWEN_LOCAL("Qwen 0.5B — حوار سريع ومحلي"),
     FAST_ML_KIT("ML Kit — سريع وفوري")
 }
@@ -146,10 +155,13 @@ private fun PSLinkApp() {
     var destination by remember { mutableStateOf(Destination.TEXT) }
     var profile by remember { mutableStateOf(prefs.getString("profile", "gta6_fusha") ?: "gta6_fusha") }
     var preserveProfanity by remember { mutableStateOf(prefs.getBoolean("preserve_profanity", true)) }
+    var customGlossary by remember { mutableStateOf(prefs.getString("custom_glossary", "") ?: "") }
+    var customInstruction by remember { mutableStateOf(prefs.getString("custom_instruction", "") ?: "") }
+    var backgroundWorkId by remember { mutableStateOf(prefs.getString("background_work_id", null)?.let { runCatching { UUID.fromString(it) }.getOrNull() }) }
     var selectedEngine by remember { mutableStateOf(runCatching { TranslationEngine.valueOf(prefs.getString("translation_engine", TranslationEngine.QWEN_LOCAL.name)!!) }.getOrDefault(TranslationEngine.QWEN_LOCAL)) }
     var modelLoaded by remember { mutableStateOf(NativeLlama.isLoaded) }
     var fastTranslatorReady by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(backgroundWorkId != null) }
     var status by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
     var downloadMessage by remember { mutableStateOf("النموذج غير مثبت") }
@@ -229,14 +241,55 @@ private fun PSLinkApp() {
     val outputPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { outputUri ->
         val inputUri = fileUri
         if (outputUri != null && inputUri != null) {
-            runTranslation {
-                translatedRecords = 0
-                status = "جارٍ تشغيل المترجم الفوري وفتح الملف…"
-                translateFile(context, inputUri, outputUri, selectedEngine, profile, preserveProfanity) { count ->
-                    translatedRecords = count
-                    status = "تمت ترجمة $count سجلًا…"
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    outputUri,
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            val request = OneTimeWorkRequestBuilder<FileTranslationWorker>()
+                .setInputData(workDataOf(
+                    FileTranslationWorker.KEY_SOURCE to inputUri.toString(),
+                    FileTranslationWorker.KEY_OUTPUT to outputUri.toString(),
+                    FileTranslationWorker.KEY_ENGINE to selectedEngine.name,
+                    FileTranslationWorker.KEY_PROFILE to profile,
+                    FileTranslationWorker.KEY_PROFANITY to preserveProfanity,
+                ))
+                .addTag("pslink-file-translation")
+                .build()
+            backgroundWorkId = request.id
+            prefs.edit().putString("background_work_id", request.id.toString()).apply()
+            translatedRecords = 0
+            busy = true
+            status = "أُرسلت المهمة إلى مدير المهام الخلفية؛ يمكنك مغادرة الشاشة بأمان."
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                "pslink-file-translation",
+                ExistingWorkPolicy.REPLACE,
+                request,
+            )
+        }
+    }
+
+    LaunchedEffect(backgroundWorkId) {
+        val activeId = backgroundWorkId ?: return@LaunchedEffect
+        WorkManager.getInstance(context).getWorkInfoByIdFlow(activeId).collect { info ->
+            if (info != null) {
+                translatedRecords = info.progress.getInt(FileTranslationWorker.KEY_PROCESSED, translatedRecords)
+                if (info.state.isFinished) {
+                    busy = false
+                    status = if (info.state == androidx.work.WorkInfo.State.SUCCEEDED) {
+                        "اكتملت ترجمة الملف وحُفظت نسخة جديدة."
+                    } else {
+                        info.outputData.getString(FileTranslationWorker.KEY_ERROR)
+                            ?: if (info.state == androidx.work.WorkInfo.State.CANCELLED) "أُلغيت مهمة الملف." else "فشلت مهمة ترجمة الملف."
+                    }
+                    backgroundWorkId = null
+                    prefs.edit().remove("background_work_id").apply()
+                } else {
+                    busy = true
+                    status = info.progress.getString(FileTranslationWorker.KEY_STATUS)
+                        ?: "المهمة تعمل في الخلفية — السجلات المكتملة: $translatedRecords"
                 }
-                status = "اكتملت ترجمة الملف وحُفظت نسخة جديدة."
             }
         }
     }
@@ -291,7 +344,7 @@ private fun PSLinkApp() {
                                 textOutput = ""
                                 textProgress = 0
                                 status = "جارٍ تشغيل المترجم الفوري المحلي…"
-                                textOutput = translateChunks(context, textInput, selectedEngine, profile, preserveProfanity) { done, total ->
+                                textOutput = translateChunks(context, textInput, selectedEngine, profile, preserveProfanity, customGlossary, customInstruction, onPartial = { textOutput = it }) { done, total ->
                                     textProgress = done
                                     status = "جارٍ ترجمة المقطع $done من $total…"
                                 }
@@ -300,7 +353,7 @@ private fun PSLinkApp() {
                         },
                         onClear = { textInput = ""; textOutput = ""; textProgress = 0 },
                         onCopy = { clipboard.setText(AnnotatedString(textOutput)); status = "نُسخت الترجمة إلى الحافظة." },
-                        onCancel = { job?.cancel() }
+                        onCancel = { NativeLlama.cancel(); job?.cancel() }
                     )
                     Destination.FILES -> FilesDestination(
                         fileUri = fileUri,
@@ -315,7 +368,7 @@ private fun PSLinkApp() {
                             val name = DocumentFile.fromSingleUri(context, selected)?.name.orEmpty()
                             outputPicker.launch(if (name.endsWith(".txt", true)) "pslink_translated.txt" else "pslink_translated.jsonl")
                         },
-                        onCancel = { job?.cancel() }
+                        onCancel = { backgroundWorkId?.let { WorkManager.getInstance(context).cancelWorkById(it) } }
                     )
                     Destination.IMAGE -> ImageDestination(
                         uri = imageUri,
@@ -336,11 +389,11 @@ private fun PSLinkApp() {
                                 }
                                 if (text.isBlank()) error("لم يُعثر على نص مقروء. جرّب صورة أوضح وبالكتابة اللاتينية.")
                                 extractedText = text
-                                mediaTranslation = translateChunks(context, text, selectedEngine, profile, preserveProfanity) { done, total -> mediaStatus = "ترجمة النص المستخرج: $done/$total" }
+                                mediaTranslation = translateChunks(context, text, selectedEngine, profile, preserveProfanity, customGlossary, customInstruction) { done, total -> mediaStatus = "ترجمة النص المستخرج: $done/$total" }
                                 mediaStatus = "اكتمل استخراج النص وترجمته محليًا."
                             }
                         },
-                        onCancel = { job?.cancel() }
+                        onCancel = { NativeLlama.cancel(); job?.cancel() }
                     )
                     Destination.AUDIO -> AudioDestination(
                         uri = audioUri,
@@ -357,16 +410,18 @@ private fun PSLinkApp() {
                                 val transcript = transcribeEnglishAudio(context, selected) { message -> mediaStatus = message }
                                 if (transcript.isBlank()) error("لم تُنتج خدمة التعرف نصًا. تحقق من الملف وصيغته.")
                                 extractedText = transcript
-                                mediaTranslation = translateChunks(context, transcript, selectedEngine, profile, preserveProfanity) { done, total -> mediaStatus = "ترجمة التفريغ: $done/$total" }
+                                mediaTranslation = translateChunks(context, transcript, selectedEngine, profile, preserveProfanity, customGlossary, customInstruction) { done, total -> mediaStatus = "ترجمة التفريغ: $done/$total" }
                                 mediaStatus = "اكتمل تفريغ الصوت وترجمته محليًا."
                             }
                         },
-                        onCancel = { job?.cancel() }
+                        onCancel = { NativeLlama.cancel(); job?.cancel() }
                     )
                     Destination.SETTINGS -> SettingsDestination(
                         profile = profile,
                         preserveProfanity = preserveProfanity,
                         selectedEngine = selectedEngine,
+                        customGlossary = customGlossary,
+                        customInstruction = customInstruction,
                         modelExists = modelExists,
                         modelLoaded = modelLoaded,
                         downloadMessage = downloadMessage,
@@ -374,6 +429,8 @@ private fun PSLinkApp() {
                         busy = busy,
                         onProfile = { profile = it; prefs.edit().putString("profile", it).apply() },
                         onProfanity = { preserveProfanity = it; prefs.edit().putBoolean("preserve_profanity", it).apply() },
+                        onGlossary = { customGlossary = it; prefs.edit().putString("custom_glossary", it).apply() },
+                        onCustomInstruction = { customInstruction = it; prefs.edit().putString("custom_instruction", it).apply() },
                         onEngine = { selectedEngine = it; prefs.edit().putString("translation_engine", it.name).apply() },
                         onDownload = { startModelDownload() },
                         onLoad = {
@@ -466,7 +523,7 @@ private fun MediaDestination(title: String, subtitle: String, icon: ImageVector,
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsDestination(profile: String, preserveProfanity: Boolean, selectedEngine: TranslationEngine, modelExists: Boolean, modelLoaded: Boolean, downloadMessage: String, downloadProgress: String, busy: Boolean, onProfile: (String) -> Unit, onProfanity: (Boolean) -> Unit, onEngine: (TranslationEngine) -> Unit, onDownload: () -> Unit, onLoad: () -> Unit, onStatus: (String) -> Unit) {
+private fun SettingsDestination(profile: String, preserveProfanity: Boolean, selectedEngine: TranslationEngine, customGlossary: String, customInstruction: String, modelExists: Boolean, modelLoaded: Boolean, downloadMessage: String, downloadProgress: String, busy: Boolean, onProfile: (String) -> Unit, onProfanity: (Boolean) -> Unit, onGlossary: (String) -> Unit, onCustomInstruction: (String) -> Unit, onEngine: (TranslationEngine) -> Unit, onDownload: () -> Unit, onLoad: () -> Unit, onStatus: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     var engineExpanded by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -503,6 +560,26 @@ private fun SettingsDestination(profile: String, preserveProfanity: Boolean, sel
                         }
                     }
                 }
+                OutlinedTextField(
+                    value = customGlossary,
+                    onValueChange = onGlossary,
+                    label = { Text("قاموسك الخاص — English => العربية") },
+                    supportingText = { Text("سطر واحد لكل مصطلح. تُطبّق هذه القواعد على Qwen وML Kit قبل الترجمة.") },
+                    minLines = 3,
+                    maxLines = 6,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = customInstruction,
+                    onValueChange = onCustomInstruction,
+                    label = { Text("تعليمات أسلوب إضافية لـ Qwen") },
+                    supportingText = { Text("تؤثر التعليمات الحرة في Qwen. ML Kit لا يوفّر واجهة prompt؛ تخصيصه الفعلي عبر القاموس وقواعد الألفاظ.") },
+                    minLines = 2,
+                    maxLines = 4,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(Modifier.weight(1f)) {
                         Text("الحفاظ على الشتائم", fontWeight = FontWeight.Medium)
@@ -544,68 +621,247 @@ private fun ResultBlock(title: String, text: String) {
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { Text(title, fontWeight = FontWeight.Bold); Text(text) } }
 }
 
-private suspend fun translateChunks(context: Context, text: String, engine: TranslationEngine, profile: String, preserveProfanity: Boolean, onProgress: (Int, Int) -> Unit): String {
-    val parts = splitForTranslation(text, 1100)
+internal suspend fun translateChunks(
+    context: Context,
+    text: String,
+    engine: TranslationEngine,
+    profile: String,
+    preserveProfanity: Boolean,
+    customGlossary: String,
+    customInstruction: String,
+    onPartial: ((String) -> Unit)? = null,
+    onProgress: (Int, Int) -> Unit,
+): String {
+    // Keep Qwen prompts small enough for the 2K mobile context; ML Kit handles larger pieces.
+    val maxChars = if (engine == TranslationEngine.QWEN_LOCAL) 560 else 1000
+    val parts = splitForTranslation(text, maxChars)
     if (parts.isEmpty()) error("أدخل نصًا صالحًا للترجمة.")
+
+    val engineId = when (engine) {
+        TranslationEngine.QWEN_LOCAL -> "qwen-local"
+        TranslationEngine.FAST_ML_KIT -> "mlkit-en-ar"
+    }
+    val modelRevision = when (engine) {
+        TranslationEngine.QWEN_LOCAL -> installedModelRevision(context)
+        TranslationEngine.FAST_ML_KIT -> "com.google.mlkit:translate:17.0.3"
+    }
+    val configHash = TranslationCustomization.cacheFingerprint(
+        engineId, modelRevision, profile, preserveProfanity, customGlossary, customInstruction,
+    )
+    val cache = TranslationCache.get(context)
     val result = StringBuilder()
+
     parts.forEachIndexed { index, part ->
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        val cached = withContext(Dispatchers.IO) { TranslationCache.get(context).get(part, profile, preserveProfanity) }
+        val cached = withContext(Dispatchers.IO) {
+            cache.get(part, profile, preserveProfanity, engineId, configHash)
+        }
         val translated = cached ?: when (engine) {
-            TranslationEngine.FAST_ML_KIT -> FastTranslator.translate(part).trim()
-            TranslationEngine.QWEN_LOCAL -> withContext(Dispatchers.IO) { NativeLlama.translate(translationPrompt(part, profile, preserveProfanity), 96).cleanTranslation() }
-        }.also { value -> withContext(Dispatchers.IO) { TranslationCache.get(context).save(part, profile, preserveProfanity, value) } }
+            TranslationEngine.FAST_ML_KIT -> FastTranslator.translateCustomized(
+                part, profile, preserveProfanity, customGlossary,
+            )
+            TranslationEngine.QWEN_LOCAL -> withContext(Dispatchers.IO) {
+                translateQwenPart(part, profile, preserveProfanity, customGlossary, customInstruction)
+            }
+        }.also { value ->
+            if (value.isBlank()) error("أعاد المحرك نتيجة فارغة في المقطع ${index + 1}.")
+            withContext(Dispatchers.IO) {
+                cache.save(part, profile, preserveProfanity, engineId, configHash, value)
+            }
+        }
+
         if (translated.isBlank()) error("أعاد المحرك نتيجة فارغة في المقطع ${index + 1}.")
         if (result.isNotEmpty()) result.append("\n\n")
         result.append(translated)
+        onPartial?.invoke(result.toString())
         onProgress(index + 1, parts.size)
     }
     return result.toString()
 }
 
-private suspend fun translateFile(context: Context, inputUri: Uri, outputUri: Uri, engine: TranslationEngine, profile: String, preserveProfanity: Boolean, onProgress: (Int) -> Unit) = withContext(Dispatchers.IO) {
+private suspend fun translateQwenPart(
+    text: String,
+    profile: String,
+    preserveProfanity: Boolean,
+    glossary: String,
+    customInstruction: String,
+): String {
+    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+    val maxTokens = ((text.length * 0.90f).toInt() + 128).coerceIn(160, 512)
+    return try {
+        val protected = TranslationCustomization.prepareForQwenGlossary(text, glossary)
+        val generated = NativeLlama.translate(
+            translationPrompt(protected.protectedText, profile, preserveProfanity, glossary, customInstruction),
+            maxTokens,
+        ).cleanTranslation()
+        TranslationCustomization.restoreProtectedTokens(generated, protected).trim()
+    } catch (error: IllegalStateException) {
+        val message = error.message.orEmpty()
+        val reachedLengthLimit = message.contains("الحد الأقصى") || message.contains("أطول من سياق النموذج")
+        if (!reachedLengthLimit || text.length <= 180) throw error
+
+        // Retry an overlong source as smaller sentence/word-safe chunks. Nothing from the
+        // failed attempt is cached; only the complete combined result reaches the cache.
+        val smallerParts = splitForTranslation(text, (text.length / 2).coerceAtLeast(120))
+        if (smallerParts.size < 2 || smallerParts.any { it.length >= text.length }) throw error
+        smallerParts.joinToString("\n\n") { part ->
+            translateQwenPart(part, profile, preserveProfanity, glossary, customInstruction)
+        }
+    }
+}
+
+internal suspend fun translateFile(
+    context: Context,
+    inputUri: Uri,
+    outputUri: Uri,
+    engine: TranslationEngine,
+    profile: String,
+    preserveProfanity: Boolean,
+    customGlossary: String,
+    customInstruction: String,
+    onProgress: (Int) -> Unit,
+) = withContext(Dispatchers.IO) {
     val sourceName = DocumentFile.fromSingleUri(context, inputUri)?.name.orEmpty().lowercase(Locale.ROOT)
-    val resumeKey = MessageDigest.getInstance("SHA-256").digest("$inputUri|$engine|$profile|$preserveProfanity".toByteArray()).joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    val partialOutput = File(context.cacheDir, "pslink-$resumeKey.output.part")
+    val logicalName = sourceName.removeSuffix(".partial").removeSuffix(".gz")
+    val isTextFile = logicalName.endsWith(".txt")
+    val isJsonlFile = logicalName.endsWith(".jsonl") || logicalName.endsWith(".ndjson")
+    if (!isTextFile && !isJsonlFile) {
+        error("صيغة Android المدعومة حاليًا: TXT وJSONL/NDJSON، بما في ذلك JSONL المضغوط GZIP. لم يتغير ملف المصدر.")
+    }
+    val sourceHash = sourceFingerprint(context, inputUri)
+    val engineId = if (engine == TranslationEngine.QWEN_LOCAL) "qwen-local" else "mlkit-en-ar"
+    val modelRevision = if (engine == TranslationEngine.QWEN_LOCAL) installedModelRevision(context) else "com.google.mlkit:translate:17.0.3"
+    val configHash = TranslationCustomization.cacheFingerprint(
+        engineId, modelRevision, profile, preserveProfanity, customGlossary, customInstruction,
+    )
+    val resumeKey = sha256Text("$sourceHash|$configHash")
+    val jobsDir = File(context.filesDir, "pslink-jobs").apply { mkdirs() }
+    val partialOutput = File(jobsDir, "$resumeKey.output.part")
+
+    // Discard an incomplete final line after a crash; only newline-terminated records count as committed.
+    trimPartialToCompleteLines(partialOutput)
     val alreadyProcessed = if (partialOutput.isFile) partialOutput.useLines { it.count() } else 0
-    val input = context.contentResolver.openInputStream(inputUri) ?: error("تعذّر فتح ملف المصدر.")
-    input.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+
+    openSourceReader(context, inputUri).use { reader ->
         FileOutputStream(partialOutput, alreadyProcessed > 0).bufferedWriter(StandardCharsets.UTF_8).use { writer ->
             var lineNumber = 0
             while (true) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 val line = reader.readLine() ?: break
                 lineNumber++
-                if (lineNumber <= alreadyProcessed) { onProgress(lineNumber); continue }
-                if (line.isBlank()) { writer.newLine(); continue }
-                if (sourceName.endsWith(".txt")) {
-                    writer.write(translateChunks(context, line, engine, profile, preserveProfanity) { _, _ -> })
-                } else {
-                    val record = runCatching { JSONObject(line) }.getOrElse { error("السطر $lineNumber ليس JSON صالحًا: ${it.message}") }
-                    val field = listOf("text", "source_text", "source_en", "text_en", "en", "content", "dialogue", "line", "source").firstOrNull { record.opt(it) is String } ?: error("لم أجد حقل النص في السطر $lineNumber.")
-                    val source = record.optString(field)
-                    if (source.isNotBlank()) record.put("target_ar", translateChunks(context, source, engine, profile, preserveProfanity) { _, _ -> })
-                    writer.write(record.toString())
+                if (lineNumber <= alreadyProcessed) {
+                    onProgress(lineNumber)
+                    continue
                 }
-                writer.newLine()
-                if (lineNumber % 4 == 0) writer.flush()
+                if (line.isBlank()) {
+                    writer.newLine()
+                } else if (isTextFile) {
+                    // One source line maps to exactly one output line, keeping the line-count checkpoint stable.
+                    val translatedLine = translateChunks(
+                        context, line, engine, profile, preserveProfanity, customGlossary, customInstruction,
+                    ) { _, _ -> }
+                    writer.write(translatedLine.replace('\r', ' ').replace('\n', ' '))
+                    writer.newLine()
+                } else {
+                    val record = runCatching { JSONObject(line) }
+                        .getOrElse { error("السطر $lineNumber ليس JSON صالحًا: ${it.message}") }
+                    val field = listOf("text", "source_text", "source_en", "text_en", "en", "content", "dialogue", "line", "source")
+                        .firstOrNull { record.opt(it) is String }
+                        ?: error("لم أجد حقل النص في السطر $lineNumber.")
+                    val sourceText = record.optString(field)
+                    // Never overwrite a translation already present in the source file.
+                    if (sourceText.isNotBlank() && record.optString("target_ar").isBlank()) {
+                        record.put(
+                            "target_ar",
+                            translateChunks(context, sourceText, engine, profile, preserveProfanity, customGlossary, customInstruction) { _, _ -> },
+                        )
+                    }
+                    writer.write(record.toString())
+                    writer.newLine()
+                }
+                if (lineNumber % 8 == 0) writer.flush()
                 onProgress(lineNumber)
             }
             writer.flush()
         }
     }
-    val output = context.contentResolver.openOutputStream(outputUri, "wt") ?: error("تعذّر إنشاء ملف النتائج.")
-    partialOutput.inputStream().buffered().use { inputStream -> output.use { outputStream -> inputStream.copyTo(outputStream) } }
+
+    val output = context.contentResolver.openOutputStream(outputUri, "wt")
+        ?: error("تعذّر إنشاء ملف النتائج.")
+    partialOutput.inputStream().buffered().use { inputStream ->
+        output.use { outputStream -> inputStream.copyTo(outputStream, 1024 * 1024) }
+    }
     partialOutput.delete()
 }
 
-private suspend fun ensureModelLoaded(context: Context, path: java.io.File?) = withContext(Dispatchers.IO) {
+private fun sourceFingerprint(context: Context, uri: Uri): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    val input = context.contentResolver.openInputStream(uri) ?: error("تعذّر فتح ملف المصدر لحساب بصمته.")
+    input.buffered().use { stream ->
+        val buffer = ByteArray(256 * 1024)
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
+private fun openSourceReader(context: Context, uri: Uri): BufferedReader {
+    val raw = BufferedInputStream(context.contentResolver.openInputStream(uri) ?: error("تعذّر فتح ملف المصدر."))
+    raw.mark(2)
+    val first = raw.read()
+    val second = raw.read()
+    raw.reset()
+    val stream = if (first == 0x1f && second == 0x8b) {
+        GZIPInputStream(raw, 256 * 1024)
+    } else {
+        raw
+    }
+    return stream.bufferedReader(StandardCharsets.UTF_8)
+}
+
+private fun trimPartialToCompleteLines(file: File) {
+    if (!file.isFile || file.length() == 0L) return
+    RandomAccessFile(file, "rw").use { random ->
+        var position = random.length() - 1
+        random.seek(position)
+        if (random.read() == '\n'.code) return
+        while (position >= 0) {
+            random.seek(position)
+            if (random.read() == '\n'.code) {
+                random.setLength(position + 1)
+                return
+            }
+            position--
+        }
+        random.setLength(0)
+    }
+}
+
+private fun sha256Text(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(value.toByteArray(StandardCharsets.UTF_8))
+    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+private fun installedModelRevision(context: Context): String {
+    val directory = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+    val marker = directory?.let { File(it, "$MODEL_FILE.verified") }
+    val verifiedHash = marker?.readTextOrNull()?.substringAfter(':', "").orEmpty()
+    return "$MODEL_FILE:$MODEL_SIZE_BYTES:$verifiedHash"
+}
+
+internal suspend fun ensureModelLoaded(context: Context, path: java.io.File?) = withContext(Dispatchers.IO) {
     if (NativeLlama.isLoaded) return@withContext
     val model = path ?: error("تعذّر تحديد مساحة حفظ النموذج على الجهاز.")
     if (!model.isFile || model.length() != MODEL_SIZE_BYTES) error("ملف النموذج غير مكتمل أو حجمه غير صحيح. أعد تنزيله من الإعدادات.")
     val marker = File(model.parentFile, "$MODEL_FILE.verified")
-    if (!marker.readTextOrNull().orEmpty().startsWith("$MODEL_SIZE_BYTES:")) {
-        marker.writeText("$MODEL_SIZE_BYTES:${verifyModelFile(model)}")
+    val actualHash = verifyModelFile(model)
+    val recordedHash = marker.readTextOrNull().orEmpty().substringAfter(':', "")
+    if (recordedHash.isBlank()) {
+        marker.writeText("$MODEL_SIZE_BYTES:$actualHash")
+    } else if (!marker.readTextOrNull().orEmpty().startsWith("$MODEL_SIZE_BYTES:") || recordedHash != actualHash) {
+        error("فشلت مطابقة بصمة النموذج مع علامة التحقق المحلية. احذف النموذج وأعد تنزيله.")
     }
     val memory = ActivityManager.MemoryInfo()
     (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
@@ -618,6 +874,12 @@ private fun File.readTextOrNull(): String? = runCatching { readText() }.getOrNul
 
 private fun verifyModelFile(model: File): String {
     if (!model.isFile || model.length() != MODEL_SIZE_BYTES) error("ملف النموذج غير مكتمل: الحجم المتوقع $MODEL_SIZE_BYTES بايت.")
+    val magic = ByteArray(4)
+    model.inputStream().use { input ->
+        if (input.read(magic) != 4 || !magic.contentEquals(byteArrayOf(0x47, 0x47, 0x55, 0x46))) {
+            error("بداية الملف ليست ترويسة GGUF صالحة. احذف التنزيل وأعد المحاولة.")
+        }
+    }
     val digest = MessageDigest.getInstance("SHA-256")
     model.inputStream().buffered().use { stream ->
         val buffer = ByteArray(1024 * 1024)
@@ -638,9 +900,22 @@ private suspend fun installModel(context: Context, onProgress: (Long, Long) -> U
     val finalFile = File(directory, MODEL_FILE)
     val partialFile = File(directory, "$MODEL_FILE.part")
     val marker = File(directory, "$MODEL_FILE.verified")
-    if (finalFile.isFile && finalFile.length() == MODEL_SIZE_BYTES && marker.readTextOrNull().orEmpty().startsWith("$MODEL_SIZE_BYTES:")) return@withContext finalFile
+    if (finalFile.isFile && finalFile.length() == MODEL_SIZE_BYTES && marker.readTextOrNull().orEmpty().startsWith("$MODEL_SIZE_BYTES:")) {
+        val recorded = marker.readTextOrNull().orEmpty().substringAfter(':', "")
+        val current = verifyModelFile(finalFile)
+        if (recorded == current) return@withContext finalFile
+        finalFile.delete()
+        marker.delete()
+    }
     if (finalFile.exists() && finalFile.length() != MODEL_SIZE_BYTES) finalFile.delete()
     if (partialFile.length() > MODEL_SIZE_BYTES) partialFile.delete()
+    if (partialFile.isFile && partialFile.length() == MODEL_SIZE_BYTES) {
+        val completeHash = verifyModelFile(partialFile)
+        if (finalFile.exists()) finalFile.delete()
+        if (!partialFile.renameTo(finalFile)) error("تعذّر تثبيت ملف النموذج المكتمل بعد الاستئناف.")
+        marker.writeText("$MODEL_SIZE_BYTES:$completeHash")
+        return@withContext finalFile
+    }
 
     var offset = partialFile.length().coerceAtLeast(0L)
     var connection: HttpURLConnection? = null
@@ -654,6 +929,15 @@ private suspend fun installModel(context: Context, onProgress: (Long, Long) -> U
         }
         val code = connection.responseCode
         if (code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) error("خادم النموذج أعاد HTTP $code.")
+        if (code == HttpURLConnection.HTTP_PARTIAL) {
+            val range = connection.getHeaderField("Content-Range")
+                ?: error("استجابة الاستئناف لا تتضمن Content-Range صالحًا؛ أعد المحاولة بتنزيل جديد.")
+            val match = Regex("bytes (\\d+)-(\\d+)/(\\d+)").matchEntire(range.trim())
+                ?: error("رأس Content-Range غير صالح: $range")
+            if (match.groupValues[1].toLong() != offset || match.groupValues[3].toLong() != MODEL_SIZE_BYTES) {
+                error("موضع استئناف التنزيل لا يطابق الملف المتوقع؛ لم تتم إضافة بيانات غير موثوقة.")
+            }
+        }
         if (code == HttpURLConnection.HTTP_OK && offset > 0) {
             partialFile.delete()
             offset = 0L
@@ -728,16 +1012,8 @@ private suspend fun transcribeEnglishAudio(context: Context, uri: Uri, onStatus:
     } finally { recognizer.close() }
 }
 
-private fun translationPrompt(text: String, profile: String, preserveProfanity: Boolean): String {
-    val style = when (profile) {
-        "gta6_gritty" -> "Use direct, gritty, natural dialogue in clear Modern Standard Arabic; retain the character's rough voice."
-        "cinematic" -> "Use expressive, concise cinematic dialogue in natural Modern Standard Arabic."
-        "literal_review" -> "Prioritize precise semantic fidelity in clear Modern Standard Arabic; preserve ambiguity."
-        else -> "Use concise, natural conversational Modern Standard Arabic, not a regional Arabic dialect."
-    }
-    val profanity = if (preserveProfanity) "Preserve profanity, insults, threats, and vulgarity at equivalent force. Do not censor or soften them." else "Use milder Arabic wording for profanity while preserving meaning."
-    return "TRANSLATION TASK. Do not chat. Do not answer. Do not greet. Translate ONLY the text between SOURCE_BEGIN and SOURCE_END from English to Arabic. Output ONLY the Arabic translation and nothing else. $style $profanity Preserve names, placeholders, variables, tags, and control tokens exactly. SOURCE_BEGIN\n$text\nSOURCE_END\nARABIC_TRANSLATION:"
-}
+private fun translationPrompt(text: String, profile: String, preserveProfanity: Boolean, glossary: String, customInstruction: String): String =
+    TranslationCustomization.qwenPrompt(text, profile, preserveProfanity, glossary, customInstruction)
 
 private fun String.cleanTranslation(): String = trim().removePrefix("```text").removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
 private fun profileLabel(key: String): String = when (key) {
