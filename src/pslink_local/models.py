@@ -39,4 +39,4 @@ MODELS: dict[str, ModelSpec] = {
     ),
 }
 
-DEFAULT_MODEL = "quality"
+DEFAULT_MODEL = "fast"
