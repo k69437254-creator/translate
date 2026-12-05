@@ -75,6 +75,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
@@ -115,6 +116,12 @@ private const val MODEL_SIZE_BYTES = 1_348_432_160L
 private const val MODEL_SHA256 = "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942"
 private const val MODEL_URL = "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf"
 
+private enum class TranslationEngine(val label: String) {
+    FAST_ML_KIT("ML Kit — سريع وفوري"),
+    GEMINI("Gemini Flash-Lite — أدبي ولهجات"),
+    HY_MT3("Hy-MT3 — محلي وجودة سياقية")
+}
+
 private enum class Destination(val title: String, val icon: ImageVector) {
     TEXT("النص", Icons.Default.Translate),
     FILES("الملفات", Icons.Default.FolderOpen),
@@ -142,6 +149,8 @@ private fun PSLinkApp() {
     var destination by remember { mutableStateOf(Destination.TEXT) }
     var profile by remember { mutableStateOf(prefs.getString("profile", "gta6_fusha") ?: "gta6_fusha") }
     var preserveProfanity by remember { mutableStateOf(prefs.getBoolean("preserve_profanity", true)) }
+    var selectedEngine by remember { mutableStateOf(runCatching { TranslationEngine.valueOf(prefs.getString("translation_engine", TranslationEngine.FAST_ML_KIT.name)!!) }.getOrDefault(TranslationEngine.FAST_ML_KIT)) }
+    var geminiApiKey by remember { mutableStateOf(prefs.getString("gemini_api_key", "") ?: "") }
     var modelLoaded by remember { mutableStateOf(NativeLlama.isLoaded) }
     var fastTranslatorReady by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -164,6 +173,11 @@ private fun PSLinkApp() {
         context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { java.io.File(it, MODEL_FILE) }
     }
     val modelExists = modelPath?.let { it.isFile && it.length() == MODEL_SIZE_BYTES } == true
+    val engineReady = when (selectedEngine) {
+        TranslationEngine.FAST_ML_KIT -> fastTranslatorReady
+        TranslationEngine.GEMINI -> geminiApiKey.isNotBlank()
+        TranslationEngine.HY_MT3 -> modelLoaded
+    }
 
     LaunchedEffect(Unit) {
         try {
@@ -222,7 +236,7 @@ private fun PSLinkApp() {
             runTranslation {
                 translatedRecords = 0
                 status = "جارٍ تشغيل المترجم الفوري وفتح الملف…"
-                translateFile(context, inputUri, outputUri, profile, preserveProfanity) { count ->
+                translateFile(context, inputUri, outputUri, selectedEngine, geminiApiKey, profile, preserveProfanity) { count ->
                     translatedRecords = count
                     status = "تمت ترجمة $count سجلًا…"
                 }
@@ -247,7 +261,7 @@ private fun PSLinkApp() {
                     title = {
                         Column {
                             Text("PS-Link", fontWeight = FontWeight.Bold)
-                            Text("ترجمة محلية حقيقية · English → العربية", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("ترجمة ذكية حقيقية · English → العربية", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -274,14 +288,14 @@ private fun PSLinkApp() {
                         progress = textProgress,
                         busy = busy,
                         status = status,
-                        modelReady = fastTranslatorReady,
+                        modelReady = engineReady,
                         onInput = { textInput = it },
                         onTranslate = {
                             runTranslation {
                                 textOutput = ""
                                 textProgress = 0
                                 status = "جارٍ تشغيل المترجم الفوري المحلي…"
-                                textOutput = translateChunks(textInput, profile, preserveProfanity) { done, total ->
+                                textOutput = translateChunks(textInput, selectedEngine, geminiApiKey, profile, preserveProfanity) { done, total ->
                                     textProgress = done
                                     status = "جارٍ ترجمة المقطع $done من $total…"
                                 }
@@ -296,7 +310,7 @@ private fun PSLinkApp() {
                         fileUri = fileUri,
                         busy = busy,
                         status = status,
-                        modelReady = fastTranslatorReady,
+                        modelReady = engineReady,
                         records = translatedRecords,
                         context = context,
                         onPick = { filePicker.launch(arrayOf("application/json", "application/x-ndjson", "text/plain", "*/*")) },
@@ -313,7 +327,7 @@ private fun PSLinkApp() {
                         translation = mediaTranslation,
                         busy = busy,
                         status = mediaStatus,
-                        modelReady = fastTranslatorReady,
+                        modelReady = engineReady,
                         onPick = { imagePicker.launch("image/*") },
                         onTranslate = {
                             val selected = imageUri ?: return@ImageDestination
@@ -326,7 +340,7 @@ private fun PSLinkApp() {
                                 }
                                 if (text.isBlank()) error("لم يُعثر على نص مقروء. جرّب صورة أوضح وبالكتابة اللاتينية.")
                                 extractedText = text
-                                mediaTranslation = translateChunks(text, profile, preserveProfanity) { done, total -> mediaStatus = "ترجمة النص المستخرج: $done/$total" }
+                                mediaTranslation = translateChunks(text, selectedEngine, geminiApiKey, profile, preserveProfanity) { done, total -> mediaStatus = "ترجمة النص المستخرج: $done/$total" }
                                 mediaStatus = "اكتمل استخراج النص وترجمته محليًا."
                             }
                         },
@@ -338,7 +352,7 @@ private fun PSLinkApp() {
                         translation = mediaTranslation,
                         busy = busy,
                         status = mediaStatus,
-                        modelReady = fastTranslatorReady,
+                        modelReady = engineReady,
                         onPick = { audioPicker.launch(arrayOf("audio/mpeg", "audio/wav", "audio/flac", "audio/mp4", "audio/ogg", "audio/*")) },
                         onTranslate = {
                             val selected = audioUri ?: return@AudioDestination
@@ -347,7 +361,7 @@ private fun PSLinkApp() {
                                 val transcript = transcribeEnglishAudio(context, selected) { message -> mediaStatus = message }
                                 if (transcript.isBlank()) error("لم تُنتج خدمة التعرف نصًا. تحقق من الملف وصيغته.")
                                 extractedText = transcript
-                                mediaTranslation = translateChunks(transcript, profile, preserveProfanity) { done, total -> mediaStatus = "ترجمة التفريغ: $done/$total" }
+                                mediaTranslation = translateChunks(transcript, selectedEngine, geminiApiKey, profile, preserveProfanity) { done, total -> mediaStatus = "ترجمة التفريغ: $done/$total" }
                                 mediaStatus = "اكتمل تفريغ الصوت وترجمته محليًا."
                             }
                         },
@@ -356,6 +370,8 @@ private fun PSLinkApp() {
                     Destination.SETTINGS -> SettingsDestination(
                         profile = profile,
                         preserveProfanity = preserveProfanity,
+                        selectedEngine = selectedEngine,
+                        geminiApiKey = geminiApiKey,
                         modelExists = modelExists,
                         modelLoaded = modelLoaded,
                         downloadMessage = downloadMessage,
@@ -363,6 +379,8 @@ private fun PSLinkApp() {
                         busy = busy,
                         onProfile = { profile = it; prefs.edit().putString("profile", it).apply() },
                         onProfanity = { preserveProfanity = it; prefs.edit().putBoolean("preserve_profanity", it).apply() },
+                        onEngine = { selectedEngine = it; prefs.edit().putString("translation_engine", it.name).apply() },
+                        onGeminiApiKey = { geminiApiKey = it; prefs.edit().putString("gemini_api_key", it).apply() },
                         onDownload = { startModelDownload() },
                         onLoad = {
                             runTranslation {
@@ -454,8 +472,9 @@ private fun MediaDestination(title: String, subtitle: String, icon: ImageVector,
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsDestination(profile: String, preserveProfanity: Boolean, modelExists: Boolean, modelLoaded: Boolean, downloadMessage: String, downloadProgress: String, busy: Boolean, onProfile: (String) -> Unit, onProfanity: (Boolean) -> Unit, onDownload: () -> Unit, onLoad: () -> Unit, onStatus: (String) -> Unit) {
+private fun SettingsDestination(profile: String, preserveProfanity: Boolean, selectedEngine: TranslationEngine, geminiApiKey: String, modelExists: Boolean, modelLoaded: Boolean, downloadMessage: String, downloadProgress: String, busy: Boolean, onProfile: (String) -> Unit, onProfanity: (Boolean) -> Unit, onEngine: (TranslationEngine) -> Unit, onGeminiApiKey: (String) -> Unit, onDownload: () -> Unit, onLoad: () -> Unit, onStatus: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
+    var engineExpanded by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         HeaderBlock("الإعدادات والنموذج", "نزّل النموذج مرة واحدة ثم استخدم الترجمة دون API أو خدمة ترجمة خارجية.", Icons.Default.Settings)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -472,6 +491,19 @@ private fun SettingsDestination(profile: String, preserveProfanity: Boolean, mod
         }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("محرك الترجمة", fontWeight = FontWeight.Bold)
+                ExposedDropdownMenuBox(expanded = engineExpanded, onExpandedChange = { engineExpanded = !engineExpanded }) {
+                    OutlinedTextField(value = selectedEngine.label, onValueChange = {}, readOnly = true, label = { Text("اختيار المحرك") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(engineExpanded) }, modifier = Modifier.menuAnchor().fillMaxWidth())
+                    ExposedDropdownMenu(expanded = engineExpanded, onDismissRequest = { engineExpanded = false }) {
+                        TranslationEngine.values().forEach { engine ->
+                            DropdownMenuItem(text = { Text(engine.label) }, onClick = { onEngine(engine); engineExpanded = false })
+                        }
+                    }
+                }
+                if (selectedEngine == TranslationEngine.GEMINI) {
+                    OutlinedTextField(value = geminiApiKey, onValueChange = onGeminiApiKey, label = { Text("مفتاح Gemini الشخصي") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+                    Text("مجاني ضمن حصة Google، لكنه يحتاج إنترنت ومفتاحك الشخصي. لا تضع مفتاحًا مشتركًا داخل التطبيق.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Text("أسلوب الترجمة", fontWeight = FontWeight.Bold)
                 ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = !expanded }) {
                     OutlinedTextField(value = profileLabel(profile), onValueChange = {}, readOnly = true, label = { Text("الأسلوب") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) }, modifier = Modifier.menuAnchor().fillMaxWidth())
@@ -522,13 +554,17 @@ private fun ResultBlock(title: String, text: String) {
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { Text(title, fontWeight = FontWeight.Bold); Text(text) } }
 }
 
-private suspend fun translateChunks(text: String, profile: String, preserveProfanity: Boolean, onProgress: (Int, Int) -> Unit): String {
+private suspend fun translateChunks(text: String, engine: TranslationEngine, geminiApiKey: String, profile: String, preserveProfanity: Boolean, onProgress: (Int, Int) -> Unit): String {
     val parts = splitForTranslation(text, 560)
     if (parts.isEmpty()) error("أدخل نصًا صالحًا للترجمة.")
     val result = StringBuilder()
     parts.forEachIndexed { index, part ->
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        val translated = FastTranslator.translate(part).trim()
+        val translated = when (engine) {
+            TranslationEngine.FAST_ML_KIT -> FastTranslator.translate(part).trim()
+            TranslationEngine.GEMINI -> GeminiTranslator.translate(part, geminiApiKey, profile, preserveProfanity)
+            TranslationEngine.HY_MT3 -> withContext(Dispatchers.IO) { NativeLlama.translate(translationPrompt(part, profile, preserveProfanity), 192).cleanTranslation() }
+        }
         if (translated.isBlank()) error("أعاد المحرك نتيجة فارغة في المقطع ${index + 1}.")
         if (result.isNotEmpty()) result.append("\n\n")
         result.append(translated)
@@ -537,7 +573,7 @@ private suspend fun translateChunks(text: String, profile: String, preserveProfa
     return result.toString()
 }
 
-private suspend fun translateFile(context: Context, inputUri: Uri, outputUri: Uri, profile: String, preserveProfanity: Boolean, onProgress: (Int) -> Unit) = withContext(Dispatchers.IO) {
+private suspend fun translateFile(context: Context, inputUri: Uri, outputUri: Uri, engine: TranslationEngine, geminiApiKey: String, profile: String, preserveProfanity: Boolean, onProgress: (Int) -> Unit) = withContext(Dispatchers.IO) {
     val sourceName = DocumentFile.fromSingleUri(context, inputUri)?.name.orEmpty().lowercase(Locale.ROOT)
     val input = context.contentResolver.openInputStream(inputUri) ?: error("تعذّر فتح ملف المصدر.")
     val output = context.contentResolver.openOutputStream(outputUri, "wt") ?: error("تعذّر إنشاء ملف النتائج.")
@@ -550,12 +586,12 @@ private suspend fun translateFile(context: Context, inputUri: Uri, outputUri: Ur
                 lineNumber++
                 if (line.isBlank()) { writer.newLine(); continue }
                 if (sourceName.endsWith(".txt")) {
-                    writer.write(translateChunks(line, profile, preserveProfanity) { _, _ -> })
+                    writer.write(translateChunks(line, engine, geminiApiKey, profile, preserveProfanity) { _, _ -> })
                 } else {
                     val record = runCatching { JSONObject(line) }.getOrElse { error("السطر $lineNumber ليس JSON صالحًا: ${it.message}") }
                     val field = listOf("text", "source_text", "source_en", "text_en", "en", "content", "dialogue", "line", "source").firstOrNull { record.opt(it) is String } ?: error("لم أجد حقل النص في السطر $lineNumber.")
                     val source = record.optString(field)
-                    if (source.isNotBlank()) record.put("target_ar", translateChunks(source, profile, preserveProfanity) { _, _ -> })
+                    if (source.isNotBlank()) record.put("target_ar", translateChunks(source, engine, geminiApiKey, profile, preserveProfanity) { _, _ -> })
                     writer.write(record.toString())
                 }
                 writer.newLine()
