@@ -60,10 +60,20 @@ jobs:
       - name: Install pinned native build tools
         run: sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"
 
+      - name: Install SPIR-V headers for Vulkan backend
+        run: |
+          git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git "$RUNNER_TEMP/SPIRV-Headers"
+          cmake -S "$RUNNER_TEMP/SPIRV-Headers" -B "$RUNNER_TEMP/SPIRV-Headers/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/spirv-install"
+          cmake --build "$RUNNER_TEMP/SPIRV-Headers/build" --target install --parallel 2
+
       - name: Run Android JVM unit tests
         run: gradle --no-daemon :android:testDebugUnitTest
 
       - name: Build debug APK
+        env:
+          CMAKE_PREFIX_PATH: ${{ runner.temp }}/spirv-install
         run: gradle --no-daemon :android:assembleDebug
 
       - name: Verify APK exists
