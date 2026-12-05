@@ -19,6 +19,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -47,7 +48,6 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.arm.aichat.AiChat
 import com.arm.aichat.InferenceEngine
-import com.aram.pslink.translation.TranslationPrompt
 import com.aram.pslink.translation.TranslationProfiles
 import com.aram.pslink.translation.TranslationWorker
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 private fun PSLinkApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -196,7 +197,7 @@ private fun PSLinkApp() {
                                 busy = true
                                 sampleResult = ""
                                 try {
-                                    val prompt = TranslationPrompt.userPrompt("preview", sample, null, null)
+                                    val prompt = TranslationProfiles.userPrompt("preview", sample, null, null)
                                     engine?.sendUserPrompt(prompt, 256)?.collect { token -> sampleResult += token }
                                 } catch (error: Throwable) { sampleResult = "خطأ: ${error.message}" }
                                 finally { busy = false }
