@@ -143,6 +143,7 @@ private fun PSLinkApp() {
     var profile by remember { mutableStateOf(prefs.getString("profile", "gta6_fusha") ?: "gta6_fusha") }
     var preserveProfanity by remember { mutableStateOf(prefs.getBoolean("preserve_profanity", true)) }
     var modelLoaded by remember { mutableStateOf(NativeLlama.isLoaded) }
+    var fastTranslatorReady by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
@@ -163,6 +164,18 @@ private fun PSLinkApp() {
         context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { java.io.File(it, MODEL_FILE) }
     }
     val modelExists = modelPath?.let { it.isFile && it.length() == MODEL_SIZE_BYTES } == true
+
+    LaunchedEffect(Unit) {
+        try {
+            status = "جارٍ تجهيز نموذج الترجمة السريع…"
+            FastTranslator.prepare()
+            fastTranslatorReady = true
+            status = "المترجم السريع جاهز للعمل دون اتصال."
+        } catch (e: Exception) {
+            fastTranslatorReady = false
+            status = "تعذّر تجهيز نموذج الترجمة السريع: ${e.localizedMessage ?: "أعد المحاولة"}"
+        }
+    }
 
     fun runTranslation(action: suspend () -> Unit) {
         if (busy) return
@@ -208,9 +221,7 @@ private fun PSLinkApp() {
         if (outputUri != null && inputUri != null) {
             runTranslation {
                 translatedRecords = 0
-                status = "جارٍ التحقق من النموذج وفتح الملف…"
-                ensureModelLoaded(context, modelPath)
-                modelLoaded = true
+                status = "جارٍ تشغيل المترجم الفوري وفتح الملف…"
                 translateFile(context, inputUri, outputUri, profile, preserveProfanity) { count ->
                     translatedRecords = count
                     status = "تمت ترجمة $count سجلًا…"
@@ -263,15 +274,13 @@ private fun PSLinkApp() {
                         progress = textProgress,
                         busy = busy,
                         status = status,
-                        modelReady = modelLoaded || modelExists,
+                        modelReady = fastTranslatorReady,
                         onInput = { textInput = it },
                         onTranslate = {
                             runTranslation {
                                 textOutput = ""
                                 textProgress = 0
-                                status = "جارٍ تشغيل محرك الترجمة المحلي…"
-                                ensureModelLoaded(context, modelPath)
-                                modelLoaded = true
+                                status = "جارٍ تشغيل المترجم الفوري المحلي…"
                                 textOutput = translateChunks(textInput, profile, preserveProfanity) { done, total ->
                                     textProgress = done
                                     status = "جارٍ ترجمة المقطع $done من $total…"
@@ -287,7 +296,7 @@ private fun PSLinkApp() {
                         fileUri = fileUri,
                         busy = busy,
                         status = status,
-                        modelReady = modelLoaded || modelExists,
+                        modelReady = fastTranslatorReady,
                         records = translatedRecords,
                         context = context,
                         onPick = { filePicker.launch(arrayOf("application/json", "application/x-ndjson", "text/plain", "*/*")) },
@@ -304,7 +313,7 @@ private fun PSLinkApp() {
                         translation = mediaTranslation,
                         busy = busy,
                         status = mediaStatus,
-                        modelReady = modelLoaded || modelExists,
+                        modelReady = fastTranslatorReady,
                         onPick = { imagePicker.launch("image/*") },
                         onTranslate = {
                             val selected = imageUri ?: return@ImageDestination
@@ -317,8 +326,6 @@ private fun PSLinkApp() {
                                 }
                                 if (text.isBlank()) error("لم يُعثر على نص مقروء. جرّب صورة أوضح وبالكتابة اللاتينية.")
                                 extractedText = text
-                                ensureModelLoaded(context, modelPath)
-                                modelLoaded = true
                                 mediaTranslation = translateChunks(text, profile, preserveProfanity) { done, total -> mediaStatus = "ترجمة النص المستخرج: $done/$total" }
                                 mediaStatus = "اكتمل استخراج النص وترجمته محليًا."
                             }
@@ -331,7 +338,7 @@ private fun PSLinkApp() {
                         translation = mediaTranslation,
                         busy = busy,
                         status = mediaStatus,
-                        modelReady = modelLoaded || modelExists,
+                        modelReady = fastTranslatorReady,
                         onPick = { audioPicker.launch(arrayOf("audio/mpeg", "audio/wav", "audio/flac", "audio/mp4", "audio/ogg", "audio/*")) },
                         onTranslate = {
                             val selected = audioUri ?: return@AudioDestination
@@ -340,8 +347,6 @@ private fun PSLinkApp() {
                                 val transcript = transcribeEnglishAudio(context, selected) { message -> mediaStatus = message }
                                 if (transcript.isBlank()) error("لم تُنتج خدمة التعرف نصًا. تحقق من الملف وصيغته.")
                                 extractedText = transcript
-                                ensureModelLoaded(context, modelPath)
-                                modelLoaded = true
                                 mediaTranslation = translateChunks(transcript, profile, preserveProfanity) { done, total -> mediaStatus = "ترجمة التفريغ: $done/$total" }
                                 mediaStatus = "اكتمل تفريغ الصوت وترجمته محليًا."
                             }
@@ -379,7 +384,7 @@ private fun PSLinkApp() {
 private fun TextDestination(input: String, output: String, progress: Int, busy: Boolean, status: String, modelReady: Boolean, onInput: (String) -> Unit, onTranslate: () -> Unit, onClear: () -> Unit, onCopy: () -> Unit, onCancel: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         HeaderBlock("محادثة الترجمة", "اكتب أو الصق نصًا بأي طول. ستظهر كل نتيجة أسفل رسالتك مع تقدم حقيقي.", Icons.Default.Translate)
-        if (!modelReady) InfoCard("ثبّت نموذج الترجمة أولًا", "افتح الإعدادات ونزّل Hy-MT3 1.8B ثم حمّله في الذاكرة.")
+        if (!modelReady) InfoCard("جارٍ تجهيز الترجمة السريعة", "يتم تنزيل نموذج اللغة المحلي مرة واحدة؛ أعد المحاولة بعد اكتمال التجهيز.")
         if (input.isNotBlank()) ChatBubble(input, false)
         OutlinedTextField(value = input, onValueChange = onInput, label = { Text("اكتب الرسالة بالإنجليزية") }, placeholder = { Text("مثال: Hey, get out of my way!") }, minLines = 5, enabled = !busy, modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -523,7 +528,7 @@ private suspend fun translateChunks(text: String, profile: String, preserveProfa
     val result = StringBuilder()
     parts.forEachIndexed { index, part ->
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        val translated = withContext(Dispatchers.IO) { NativeLlama.translate(translationPrompt(part, profile, preserveProfanity), 192).cleanTranslation() }
+        val translated = FastTranslator.translate(part).trim()
         if (translated.isBlank()) error("أعاد المحرك نتيجة فارغة في المقطع ${index + 1}.")
         if (result.isNotEmpty()) result.append("\n\n")
         result.append(translated)
