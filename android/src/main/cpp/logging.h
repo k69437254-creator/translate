@@ -23,7 +23,10 @@
 #endif
 
 static inline int ai_should_log(int prio) {
-    return __android_log_is_loggable(prio, LOG_TAG, LOG_MIN_LEVEL);
+    // __android_log_is_loggable is unavailable when compiling for minSdk < 30.
+    // Apply the configured threshold locally; __android_log_print/write still
+    // provide the normal platform-side filtering at runtime.
+    return prio >= LOG_MIN_LEVEL;
 }
 
 #if LOG_MIN_LEVEL <= ANDROID_LOG_VERBOSE
