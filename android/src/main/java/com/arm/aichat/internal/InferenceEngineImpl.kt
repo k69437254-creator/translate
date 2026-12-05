@@ -132,14 +132,19 @@ internal class InferenceEngineImpl private constructor(
                 }
                 _state.value = InferenceEngine.State.Initializing
                 Log.i(TAG, "Loading native library...")
-                System.loadLibrary("ai-chat")
+                // CMake builds this target as libpslink-native.so.
+                // Loading "ai-chat" here causes UnsatisfiedLinkError on app start.
+                System.loadLibrary("pslink-native")
                 init(nativeLibDir)
                 _state.value = InferenceEngine.State.Initialized
                 Log.i(TAG, "Native library loaded! System info: \n${systemInfo()}")
 
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Do not let an asynchronous native-loading failure terminate the
+                // host Activity. Surface it through the engine state instead.
                 Log.e(TAG, "Failed to load native library", e)
-                throw e
+                val failure = if (e is Exception) e else IllegalStateException(e.message, e)
+                _state.value = InferenceEngine.State.Error(failure)
             }
         }
     }
