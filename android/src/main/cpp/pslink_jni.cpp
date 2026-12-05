@@ -94,9 +94,7 @@ Java_com_aram_pslink_NativeLlama_loadModelNative(JNIEnv *env, jobject, jstring j
 #else
     model_params.n_gpu_layers = 0;
 #endif
-    // Memory-map GGUF instead of eagerly copying the entire model into the app heap.
-    model_params.use_mmap = true;
-    model_params.use_mlock = false;
+    // The pinned llama.cpp revision manages GGUF mapping internally.
     try {
         g_model = llama_model_load_from_file(path_value.c_str(), model_params);
     } catch (const std::exception &error) {
