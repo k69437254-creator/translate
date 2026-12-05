@@ -3,9 +3,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <application
+        android:icon="@drawable/ic_lumen_launcher"
+        android:roundIcon="@drawable/ic_lumen_launcher"
         android:allowBackup="false"
-        android:label="PS-Link"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:label="Lumen Lingua"
+        android:theme="@android:style/Theme.Material.NoActionBar"
         android:supportsRtl="true">
         <activity
             android:name=".MainActivity"

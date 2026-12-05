@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -14,7 +16,7 @@
 static std::mutex g_mutex;
 static llama_model *g_model = nullptr;
 static llama_context *g_context = nullptr;
-static std::atomic<bool> g_cancel_requested{false};
+static std::atomic<uint64_t> g_cancel_generation{0};
 
 static jstring to_java(JNIEnv *env, const std::string &value) {
     std::vector<jchar> utf16;
@@ -77,7 +79,7 @@ static std::string from_java(JNIEnv *env, jstring value) {
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_aram_pslink_NativeLlama_loadModelNative(JNIEnv *env, jobject, jstring j_path, jint context_size, jint thread_count) {
+Java_com_aram_pslink_NativeLlama_loadModelNative(JNIEnv *env, jobject, jstring j_path, jint context_size, jint thread_count, jint gpu_layers) {
     std::lock_guard<std::mutex> lock(g_mutex);
     const std::string path_value = from_java(env, j_path);
     if (path_value.empty()) return to_error(env, "تعذّر قراءة مسار ملف النموذج.");
@@ -88,11 +90,21 @@ Java_com_aram_pslink_NativeLlama_loadModelNative(JNIEnv *env, jobject, jstring j
 
     llama_model_params model_params = llama_model_default_params();
 #if defined(PSLINK_USE_VULKAN)
-    model_params.n_gpu_layers = 99;
+    model_params.n_gpu_layers = std::clamp<int>(gpu_layers, 0, 8);
 #else
     model_params.n_gpu_layers = 0;
 #endif
-    g_model = llama_model_load_from_file(path_value.c_str(), model_params);
+    // Memory-map GGUF instead of eagerly copying the entire model into the app heap.
+    model_params.use_mmap = true;
+    model_params.use_mlock = false;
+    try {
+        g_model = llama_model_load_from_file(path_value.c_str(), model_params);
+    } catch (const std::exception &error) {
+        LOGE("model load exception: %s", error.what());
+        return to_error(env, "استثناء أثناء تحميل النموذج: " + std::string(error.what()));
+    } catch (...) {
+        return to_error(env, "حدث خطأ أصلي غير معروف أثناء تحميل النموذج.");
+    }
     if (!g_model) {
         return to_error(env, "تعذّر تحميل النموذج. تحقق من اكتمال التنزيل وتوفر الذاكرة.");
     }
@@ -105,7 +117,18 @@ Java_com_aram_pslink_NativeLlama_loadModelNative(JNIEnv *env, jobject, jstring j
     context_params.n_ubatch = 256;
     context_params.n_threads = std::clamp<int>(thread_count, 2, 8);
     context_params.n_threads_batch = context_params.n_threads;
-    g_context = llama_init_from_model(g_model, context_params);
+    try {
+        g_context = llama_init_from_model(g_model, context_params);
+    } catch (const std::exception &error) {
+        LOGE("context init exception: %s", error.what());
+        llama_model_free(g_model);
+        g_model = nullptr;
+        return to_error(env, "تعذّر إنشاء سياق النموذج: " + std::string(error.what()));
+    } catch (...) {
+        llama_model_free(g_model);
+        g_model = nullptr;
+        return to_error(env, "حدث خطأ أصلي غير معروف أثناء إنشاء سياق النموذج.");
+    }
     if (!g_context) {
         llama_model_free(g_model);
         g_model = nullptr;
@@ -115,10 +138,13 @@ Java_com_aram_pslink_NativeLlama_loadModelNative(JNIEnv *env, jobject, jstring j
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j_prompt, jint max_tokens) {
+Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j_prompt, jint max_tokens, jlong expected_cancel_generation) {
     std::lock_guard<std::mutex> lock(g_mutex);
+    const uint64_t cancel_generation = static_cast<uint64_t>(expected_cancel_generation);
+    if (g_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
+        return to_error(env, "أُلغيت عملية الترجمة قبل بدء الاستدلال.");
+    }
     if (!g_model || !g_context) return to_error(env, "حمّل نموذج الترجمة أولًا.");
-    g_cancel_requested.store(false);
 
     const std::string prompt = from_java(env, j_prompt);
     if (prompt.empty()) return to_error(env, "تعذّر قراءة نص الترجمة.");
@@ -173,6 +199,10 @@ Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j
 
     // Prefill in bounded slices: the chat/system prompt can itself exceed n_batch.
     for (int32_t offset = 0; offset < token_count;) {
+        if (g_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
+            llama_batch_free(batch);
+            return to_error(env, "أُلغيت عملية الترجمة أثناء تجهيز السياق.");
+        }
         const int32_t count = std::min<int32_t>(static_cast<int32_t>(n_batch), token_count - offset);
         for (int32_t i = 0; i < count; ++i) {
             const int32_t index = offset + i;
@@ -210,10 +240,9 @@ Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j
     const int32_t limit = std::clamp<int>(max_tokens, 16, 512);
     char piece[1024];
     for (int32_t generated = 0; generated < limit && position < static_cast<int32_t>(n_ctx); ++generated) {
-        if (g_cancel_requested.load()) {
+        if (g_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
             llama_sampler_free(sampler);
             llama_batch_free(batch);
-            g_cancel_requested.store(false);
             return to_error(env, "أُلغيت عملية الترجمة بناءً على طلب المستخدم.");
         }
         const llama_token token = llama_sampler_sample(sampler, g_context, -1);
@@ -243,14 +272,17 @@ Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j
     }
     llama_sampler_free(sampler);
     llama_batch_free(batch);
+    if (g_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
+        return to_error(env, "أُلغيت عملية الترجمة بناءً على طلب المستخدم.");
+    }
     if (!reached_eog) return to_error(env, "وصل التوليد إلى الحد الأقصى قبل علامة نهاية النص؛ لم تُحفظ ترجمة مبتورة. قصّر المقطع أو زد ميزانية الرموز.");
     if (output.empty()) return to_error(env, "لم يُنتج النموذج ترجمة. أعد المحاولة أو تحقق من صيغة GGUF.");
     return to_java(env, output);
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_aram_pslink_NativeLlama_cancelTranslationNative(JNIEnv *, jobject) {
-    g_cancel_requested.store(true);
+Java_com_aram_pslink_NativeLlama_cancelTranslationNative(JNIEnv *, jobject, jlong new_generation) {
+    g_cancel_generation.store(static_cast<uint64_t>(new_generation), std::memory_order_release);
 }
 
 extern "C" JNIEXPORT void JNICALL

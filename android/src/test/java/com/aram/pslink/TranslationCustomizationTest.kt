@@ -122,4 +122,33 @@ class TranslationCustomizationTest {
         assertTrue(prompt.contains("Use sharp but natural dialogue."))
         assertTrue(prompt.contains("SOURCE_BEGIN"))
     }
+
+    @Test fun qwenPromptReceivesDialogueContextAsReferenceOnly() {
+        val prompt = TranslationCustomization.qwenPrompt(
+            "Where are you going?", "gta6_fusha", true, "", "Keep the voice natural.",
+            "TURN 1\nEnglish: I told you to wait.\nArabic reference: قلت لك أن تنتظر.",
+        )
+        assertTrue(prompt.contains("RECENT_DIALOGUE_CONTEXT"))
+        assertTrue(prompt.contains("Arabic reference: قلت لك أن تنتظر."))
+        assertTrue(prompt.contains("CURRENT_SOURCE_BEGIN\nWhere are you going?"))
+    }
+
+    @Test fun cacheFingerprintChangesWhenDialogueContextChanges() {
+        val priorA = TranslationCustomization.cacheFingerprint("qwen", "qwen-gguf-v1", "gta6_fusha", true, "", "", "speaker: Lucia")
+        val priorB = TranslationCustomization.cacheFingerprint("qwen", "qwen-gguf-v1", "gta6_fusha", true, "", "", "speaker: Jason")
+        assertNotEquals(priorA, priorB)
+    }
+
+    @Test fun dialogueContextKeepsOnlyRecentBoundedTurns() {
+        val context = DialogueContextBuffer(maxTurns = 2, maxCharacters = 760)
+        context.add("First source line", "أول سطر")
+        context.add("Second source line", "ثاني سطر", "speaker: Lucia")
+        context.add("Third source line", "ثالث سطر")
+        val rendered = context.render()
+        assertTrue(rendered.contains("Second source line"))
+        assertTrue(rendered.contains("Third source line"))
+        assertTrue(!rendered.contains("First source line"))
+        assertTrue(rendered.length <= 760)
+    }
+
 }

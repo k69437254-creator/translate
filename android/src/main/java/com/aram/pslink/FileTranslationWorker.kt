@@ -12,6 +12,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.job
+import kotlinx.coroutines.ensureActive
 import java.io.File
 
 /** Runs long file translations under WorkManager so they can survive activity destruction. */
@@ -36,6 +37,7 @@ internal class FileTranslationWorker(
         val preferences = applicationContext.getSharedPreferences("pslink", Context.MODE_PRIVATE)
         val glossary = preferences.getString("custom_glossary", "").orEmpty()
         val customInstruction = preferences.getString("custom_instruction", "").orEmpty()
+        val useVulkan = preferences.getBoolean("vulkan_acceleration", false)
         val source = Uri.parse(sourceValue)
         val output = Uri.parse(outputValue)
         val hadModelLoaded = NativeLlama.isLoaded
@@ -46,7 +48,8 @@ internal class FileTranslationWorker(
                 TranslationEngine.QWEN_LOCAL -> {
                     val model = applicationContext.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
                         ?.let { File(it, MODEL_FILE) }
-                    ensureModelLoaded(applicationContext, model)
+                    ensureModelLoaded(applicationContext, model, useVulkan)
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 }
                 TranslationEngine.FAST_ML_KIT -> FastTranslator.prepare()
             }
@@ -83,6 +86,12 @@ internal class FileTranslationWorker(
         }
     }
 
+    override fun onStopped() {
+        // WorkManager calls this immediately when the user cancels or the system stops the worker.
+        NativeLlama.cancel()
+        super.onStopped()
+    }
+
     override suspend fun getForegroundInfo(): ForegroundInfo = createForegroundInfo()
 
     private fun failure(message: String) = Result.failure(workDataOf(KEY_ERROR to message))
@@ -91,12 +100,12 @@ internal class FileTranslationWorker(
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "PS-Link file translation", NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(CHANNEL_ID, "Lumen Lingua file translation", NotificationManager.IMPORTANCE_LOW),
             )
         }
         val notification = Notification.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("PS-Link")
+            .setContentTitle("Lumen Lingua")
             .setContentText("تعمل ترجمة الملف في الخلفية")
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_PROGRESS)

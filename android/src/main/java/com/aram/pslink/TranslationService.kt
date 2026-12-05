@@ -15,8 +15,8 @@ class TranslationService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "PS-Link translation", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Keeps local translation running while PS-Link is in the background."
+                NotificationChannel(CHANNEL_ID, "Lumen Lingua translation", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Keeps local translation running while Lumen Lingua is in the background."
                     setShowBadge(false)
                 }
             )
@@ -26,7 +26,7 @@ class TranslationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("PS-Link")
+            .setContentTitle("Lumen Lingua")
             .setContentText("تعمل الترجمة المحلية في الخلفية…")
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_PROGRESS)

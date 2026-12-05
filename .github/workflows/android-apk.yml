@@ -1,4 +1,4 @@
-name: PS-Link Android APK
+name: Lumen Lingua Android APK
 
 on:
   push:
@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pslink-android-${{ github.ref }}
+  group: lumen-lingua-android-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -96,7 +96,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pslink-android-debug-apk
+          name: lumen-lingua-debug-apk
           path: android/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14

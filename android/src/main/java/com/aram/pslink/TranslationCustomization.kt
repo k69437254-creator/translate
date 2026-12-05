@@ -42,10 +42,11 @@ internal object TranslationCustomization {
         preserveProfanity: Boolean,
         glossary: String,
         customInstruction: String,
+        dialogueContext: String = "",
     ): String {
         val canonical = listOf(
-            "pslink-prompt-v3", engineId, modelRevision, profile,
-            preserveProfanity.toString(), glossary.trim(), customInstruction.trim(),
+            "pslink-prompt-v4", engineId, modelRevision, profile,
+            preserveProfanity.toString(), glossary.trim(), customInstruction.trim(), dialogueContext.trim(),
         ).joinToString("\u0000")
         return sha256(canonical)
     }
@@ -56,6 +57,7 @@ internal object TranslationCustomization {
         preserveProfanity: Boolean,
         glossary: String,
         customInstruction: String,
+        dialogueContext: String = "",
     ): String {
         val style = when (profile) {
             "gta6_gritty" -> "Use direct, gritty, natural dialogue in clear contemporary Modern Standard Arabic. Retain the speaker's rough voice without exaggeration."
@@ -76,8 +78,15 @@ internal object TranslationCustomization {
             append(style).append('\n').append(profanity).append('\n')
             append("Preserve names, IDs, placeholders, variables, tags, and control tokens exactly. Do not add facts or omit source meaning.\n")
             if (terms.isNotBlank()) append("MANDATORY GLOSSARY — use these exact Arabic renderings when the source term appears:\n").append(terms).append('\n')
-            if (userRules.isNotBlank()) append("ADDITIONAL USER STYLE INSTRUCTIONS:\n").append(userRules).append('\n')
-            append("SOURCE_BEGIN\n").append(text).append("\nSOURCE_END\nARABIC_TRANSLATION:")
+            if (userRules.isNotBlank()) {
+                append("ADDITIONAL USER STYLE INSTRUCTIONS (stylistic guidance only; preserve source meaning and required output constraints):\n")
+                append(userRules).append('\n')
+            }
+            if (dialogueContext.isNotBlank()) {
+                append("RECENT_DIALOGUE_CONTEXT — use only as reference to resolve pronouns, implied subjects, relationships and voice continuity; never translate or repeat it or invent facts:\n")
+                append(dialogueContext.takeLast(760)).append("\nEND_DIALOGUE_CONTEXT\n")
+            }
+            append("CURRENT_SOURCE_BEGIN\n").append(text).append("\nCURRENT_SOURCE_END\nARABIC_TRANSLATION:")
         }
     }
 
@@ -242,4 +251,34 @@ internal object TranslationCustomization {
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
+
+/** Small rolling bilingual context for dialogue continuity; bounded to protect mobile context memory. */
+internal class DialogueContextBuffer(
+    private val maxTurns: Int = 2,
+    private val maxCharacters: Int = 760,
+) {
+    private data class Turn(val source: String, val arabic: String, val metadata: String)
+    private val turns = mutableListOf<Turn>()
+
+    fun add(source: String, arabic: String, metadata: String = "") {
+        if (source.isBlank() && arabic.isBlank()) return
+        turns += Turn(source.trim().take(220), arabic.trim().take(220), metadata.trim().take(100))
+        while (turns.size > maxTurns || renderInternal().length > maxCharacters) {
+            if (turns.isEmpty()) break
+            turns.removeAt(0)
+        }
+    }
+
+    fun render(): String = renderInternal()
+
+    private fun renderInternal(): String = turns.mapIndexed { index, turn ->
+        buildString {
+            append("TURN ").append(index + 1).append('\n')
+            if (turn.metadata.isNotBlank()) append("Context: ").append(turn.metadata).append('\n')
+            if (turn.source.isNotBlank()) append("English: ").append(turn.source).append('\n')
+            if (turn.arabic.isNotBlank()) append("Arabic reference: ").append(turn.arabic)
+        }
+    }.joinToString("\n").takeLast(maxCharacters)
 }
