@@ -14,7 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Image as ComposeImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Translate
@@ -380,7 +381,7 @@ private fun PSLinkApp() {
                 }
             }
         ) { padding ->
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0B0E16), Color(0xFF121827))).padding(padding)) {
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0B0E16), Color(0xFF121827)))).padding(padding)) {
                 when (destination) {
                     Destination.TEXT -> TextDestination(
                         input = textInput,
@@ -542,7 +543,7 @@ private fun LumenHero(modelReady: Boolean, busy: Boolean) {
     Box(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF241B42), Color(0xFF10131F), Color(0xFF1D2537))), RoundedCornerShape(28.dp)).border(1.dp, Color(0xFF55477C), RoundedCornerShape(28.dp)).padding(20.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Image(painterResource(com.aram.pslink.R.drawable.ic_lumen_mark), contentDescription = "Lumen Lingua", alpha = pulse, modifier = Modifier.heightIn(max = 58.dp))
+                ComposeImage(painterResource(com.aram.pslink.R.drawable.ic_lumen_mark), contentDescription = "Lumen Lingua", alpha = pulse, modifier = Modifier.heightIn(max = 58.dp))
                 Column {
                     Text("LUMEN LINGUA", style = MaterialTheme.typography.labelLarge, color = Color(0xFFE6C78A), fontWeight = FontWeight.Bold)
                     Text("ترجمة تُضيء المعنى", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)

@@ -86,12 +86,6 @@ internal class FileTranslationWorker(
         }
     }
 
-    override fun onStopped() {
-        // WorkManager calls this immediately when the user cancels or the system stops the worker.
-        NativeLlama.cancel()
-        super.onStopped()
-    }
-
     override suspend fun getForegroundInfo(): ForegroundInfo = createForegroundInfo()
 
     private fun failure(message: String) = Result.failure(workDataOf(KEY_ERROR to message))
