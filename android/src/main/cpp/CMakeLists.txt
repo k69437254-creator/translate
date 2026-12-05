@@ -17,6 +17,14 @@ set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
 set(GGML_CPU_ALL_VARIANTS OFF CACHE BOOL "" FORCE)
 set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
 option(PSLINK_ENABLE_VULKAN "Enable Vulkan backend when available" ON)
+# The current ggml Vulkan shader generator does not compile for 32-bit ARM
+# because generated uint64_t lengths narrow into uint32_t initializer fields.
+# Keep the fast Vulkan backend for arm64 devices and use the CPU backend for
+# the compatibility armeabi-v7a APK instead of failing the whole multi-ABI build.
+if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "armeabi-v7a")
+    message(STATUS "armeabi-v7a detected; using CPU backend because ggml Vulkan is arm64-only")
+    set(PSLINK_ENABLE_VULKAN OFF CACHE BOOL "Enable Vulkan backend when available" FORCE)
+endif()
 if(PSLINK_ENABLE_VULKAN)
     find_package(Vulkan COMPONENTS glslc QUIET)
     find_package(SPIRV-Headers CONFIG QUIET)
