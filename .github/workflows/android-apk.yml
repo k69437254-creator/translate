@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build Android debug APK
+    name: Build and verify ABI-specific APKs
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -52,13 +52,38 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Set up Android SDK, NDK and CMake
+      - name: Set up Android SDK, NDK, CMake and APK tools
         uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
 
-      - name: Install pinned native build tools
-        run: sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Install pinned native and APK build tools
+        run: sdkmanager "ndk;27.2.12479018" "cmake;3.22.1" "build-tools;35.0.0"
+
+      - name: Prepare optional stable signing key
+        shell: bash
+        env:
+          PSLINK_KEYSTORE_BASE64: ${{ secrets.PSLINK_KEYSTORE_BASE64 }}
+          PSLINK_KEYSTORE_PASSWORD: ${{ secrets.PSLINK_KEYSTORE_PASSWORD }}
+          PSLINK_KEY_ALIAS: ${{ secrets.PSLINK_KEY_ALIAS }}
+          PSLINK_KEY_PASSWORD: ${{ secrets.PSLINK_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${PSLINK_KEYSTORE_BASE64:-}" && -n "${PSLINK_KEYSTORE_PASSWORD:-}" && -n "${PSLINK_KEY_ALIAS:-}" && -n "${PSLINK_KEY_PASSWORD:-}" ]]; then
+            key_path="$RUNNER_TEMP/lumen-lingua-stable-signing.jks"
+            printf '%s' "$PSLINK_KEYSTORE_BASE64" | base64 --decode > "$key_path"
+            test -s "$key_path"
+            chmod 600 "$key_path"
+            echo "::add-mask::$PSLINK_KEYSTORE_PASSWORD"
+            echo "::add-mask::$PSLINK_KEY_PASSWORD"
+            echo "PSLINK_KEYSTORE_PATH=$key_path" >> "$GITHUB_ENV"
+            echo "PSLINK_KEYSTORE_PASSWORD=$PSLINK_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "PSLINK_KEY_ALIAS=$PSLINK_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "PSLINK_KEY_PASSWORD=$PSLINK_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Stable app signing is configured."
+          else
+            echo "::warning::Stable signing secrets are incomplete. This run will use the ephemeral CI debug key; updates from another CI run may require a signature-mismatch recovery."
+          fi
 
       - name: Install Vulkan host tools
         run: |
@@ -81,22 +106,61 @@ jobs:
       - name: Run Android JVM unit tests
         run: gradle --no-daemon :android:testDebugUnitTest
 
-      - name: Build debug APK
+      - name: Build ABI-specific debug APKs
         env:
           CMAKE_PREFIX_PATH: ${{ runner.temp }}/spirv-install:${{ runner.temp }}/vulkan-install
           SPIRV_HEADERS_DIR: ${{ runner.temp }}/spirv-install/share/cmake/SPIRV-Headers
           VULKAN_INCLUDE_DIR: ${{ runner.temp }}/vulkan-install/include
         run: gradle --no-daemon :android:assembleDebug
 
-      - name: Verify APK exists
+      - name: Verify APK contents, alignment, package and signatures
+        shell: bash
         run: |
-          test -s android/build/outputs/apk/debug/android-debug.apk
-          ls -lh android/build/outputs/apk/debug/
+          set -euo pipefail
+          apk_dir="android/build/outputs/apk/debug"
+          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          apksigner="$build_tools/apksigner"
+          zipalign="$build_tools/zipalign"
+          aapt="$build_tools/aapt"
+          test -x "$apksigner"
+          test -x "$zipalign"
+          test -x "$aapt"
+          mkdir -p dist
 
-      - name: Upload APK artifact
+          for abi in arm64-v8a armeabi-v7a; do
+            source_apk="$(find "$apk_dir" -maxdepth 1 -type f -name "*${abi}*.apk" -print -quit)"
+            test -n "$source_apk"
+            target_apk="dist/Lumen-Lingua-${abi}.apk"
+            cp "$source_apk" "$target_apk"
+            unzip -tq "$target_apk"
+            "$zipalign" -c -v 4 "$target_apk"
+            "$apksigner" verify --verbose --print-certs "$target_apk"
+            "$aapt" dump badging "$target_apk" > "$RUNNER_TEMP/badging-${abi}.txt"
+            grep -F "package: name='com.aram.pslink'" "$RUNNER_TEMP/badging-${abi}.txt"
+            grep -F "sdkVersion:'29'" "$RUNNER_TEMP/badging-${abi}.txt"
+            python - "$target_apk" "$abi" <<'PY'
+          import sys, zipfile
+          apk, expected = sys.argv[1:]
+          with zipfile.ZipFile(apk) as z:
+              abis = sorted({n.split('/')[1] for n in z.namelist()
+                             if n.startswith('lib/') and n.endswith('.so') and len(n.split('/')) > 2})
+              if abis != [expected]:
+                  raise SystemExit(f"ABI mismatch: expected {[expected]}, found {abis}")
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"APK CRC failure at {bad}")
+          print(f"Verified native ABI: {expected}")
+          PY
+          done
+
+          (cd dist && sha256sum ./*.apk > SHA256SUMS)
+          cat dist/SHA256SUMS
+          ls -lh dist
+
+      - name: Upload installable APK files and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: lumen-lingua-debug-apk
-          path: android/build/outputs/apk/debug/*.apk
+          name: lumen-lingua-installers
+          path: dist/*
           if-no-files-found: error
           retention-days: 14

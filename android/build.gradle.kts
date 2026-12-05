@@ -6,18 +6,38 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val stableSigningPath = System.getenv("PSLINK_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val stableStorePassword = System.getenv("PSLINK_KEYSTORE_PASSWORD")
+val stableKeyAlias = System.getenv("PSLINK_KEY_ALIAS")
+val stableKeyPassword = System.getenv("PSLINK_KEY_PASSWORD")
+val stableSigningConfigured = stableSigningPath != null &&
+    !stableStorePassword.isNullOrBlank() &&
+    !stableKeyAlias.isNullOrBlank() &&
+    !stableKeyPassword.isNullOrBlank()
+
 android {
     namespace = "com.aram.pslink"
     compileSdk = 35
     ndkVersion = "27.2.12479018"
+
+    signingConfigs {
+        if (stableSigningConfigured) {
+            create("stable") {
+                storeFile = file(stableSigningPath!!)
+                storePassword = stableStorePassword
+                keyAlias = stableKeyAlias
+                keyPassword = stableKeyPassword
+            }
+        }
+    }
 
     defaultConfig {
         applicationId = "com.aram.pslink"
         // ggml-vulkan calls Vulkan 1.1 entry points exported by Android API 29+.
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
         ndk { abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a")) }
         externalNativeBuild {
             cmake {
@@ -28,6 +48,27 @@ android {
                 if (cmakePrefix != null) arguments += "-DCMAKE_PREFIX_PATH=$cmakePrefix"
                 if (spirvDir != null) arguments += "-DSPIRV-Headers_DIR=$spirvDir"
                 if (vulkanInclude != null) arguments += "-DVulkan_INCLUDE_DIR=$vulkanInclude"
+            }
+        }
+    }
+
+    // Produce a device-specific APK instead of one oversized APK containing both ABIs.
+    // The GitHub artifact is still a ZIP; extract the matching .apk inside it before installing.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            // A stable upload key prevents INSTALL_FAILED_UPDATE_INCOMPATIBLE across CI runs.
+            // When no key is configured, Gradle uses its normal debug key as a safe fallback.
+            if (stableSigningConfigured) {
+                signingConfig = signingConfigs.getByName("stable")
             }
         }
     }

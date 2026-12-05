@@ -15,3 +15,10 @@ llama.cpp/
 *.egg-info/
 build/
 src/*.egg-info/
+
+# Never commit app signing material
+*.jks
+*.keystore
+*.b64
+local.properties
+dist/

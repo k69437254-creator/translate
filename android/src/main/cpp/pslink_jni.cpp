@@ -220,17 +220,13 @@ Java_com_aram_pslink_NativeLlama_translateNative(JNIEnv *env, jobject, jstring j
         offset += count;
     }
 
-    llama_sampler_chain_params sampler_params = llama_sampler_chain_default_params();
-    llama_sampler *sampler = llama_sampler_chain_init(sampler_params);
+    // Translation favors stable decoding over sampling diversity. Greedy decoding avoids
+    // the top-k/top-p/temperature/penalty sampling chain on every generated token.
+    llama_sampler *sampler = llama_sampler_init_greedy();
     if (sampler == nullptr) {
         llama_batch_free(batch);
-        return to_error(env, "تعذّر تهيئة خوارزمية التوليد.");
+        return to_error(env, "تعذّر تهيئة خوارزمية التوليد السريع.");
     }
-    llama_sampler_chain_add(sampler, llama_sampler_init_top_k(20));
-    llama_sampler_chain_add(sampler, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.05f, 0.0f, 0.0f));
-    llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.6f, 1));
-    llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.2f));
-    llama_sampler_chain_add(sampler, llama_sampler_init_dist(42));
 
     std::string output;
     bool reached_eog = false;
